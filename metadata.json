@@ -1,0 +1,6 @@
+{
+  "name": "Axiom",
+  "description": "Distraction-free offline quiz prep and spaced repetition flashcard studio with 100,000+ questions, custom decks, and monochrome study analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

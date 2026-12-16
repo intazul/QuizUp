@@ -1,0 +1,150 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-serif: 'Fredoka', 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Fredoka', 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: hidden;
+    scroll-behavior: smooth;
+  }
+
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 3px solid rgba(255, 159, 28, 0.85);
+    outline-offset: 2px;
+  }
+
+  h1, h2, h3, h4, .font-display, .font-editorial {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cheerful storybook polka-star sky pattern */
+.bg-atelier-dots {
+  background-image:
+    radial-gradient(rgba(56, 189, 248, 0.14) 2px, transparent 2px),
+    radial-gradient(rgba(251, 191, 36, 0.16) 2.5px, transparent 2.5px);
+  background-size: 32px 32px, 56px 56px;
+  background-position: 0 0, 16px 18px;
+}
+
+.dark .bg-atelier-dots {
+  background-image:
+    radial-gradient(rgba(129, 140, 248, 0.14) 1.75px, transparent 1.75px),
+    radial-gradient(rgba(251, 191, 36, 0.12) 2px, transparent 2px);
+  background-size: 32px 32px, 56px 56px;
+  background-position: 0 0, 16px 18px;
+}
+
+/* Tactile chunky cartoon surface with soft storybook depth */
+.atelier-surface {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.95),
+    0 8px 0 rgba(30, 27, 75, 0.08),
+    0 20px 44px -16px rgba(30, 27, 75, 0.14);
+}
+
+.dark .atelier-surface {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 8px 0 rgba(5, 7, 20, 0.72),
+    0 24px 52px -16px rgba(0, 0, 0, 0.8);
+}
+
+/* 3D Toy-like Tactile Press Depth */
+.cartoon-btn-3d {
+  box-shadow: 0 5px 0 rgba(30, 27, 75, 0.18);
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.12s ease, filter 0.15s ease;
+}
+
+.cartoon-btn-3d:hover:not(:disabled) {
+  filter: brightness(1.03);
+}
+
+.cartoon-btn-3d:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 2px 0 rgba(30, 27, 75, 0.18);
+}
+
+.dark .cartoon-btn-3d {
+  box-shadow: 0 5px 0 rgba(5, 7, 20, 0.65);
+}
+
+.dark .cartoon-btn-3d:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 2px 0 rgba(5, 7, 20, 0.65);
+}
+
+/* Sunny Golden Trophy Gradient Text */
+.gold-foil-text {
+  background: linear-gradient(125deg, #F59E0B 0%, #EA580C 52%, #D97706 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .gold-foil-text {
+  background: linear-gradient(125deg, #FDE047 0%, #FBBF24 50%, #FB923C 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Playful Rounded Scrollbars */
+.atelier-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.atelier-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  background: rgba(245, 158, 11, 0.35);
+  border-radius: 9999px;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.7);
+}
+
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
