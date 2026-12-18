@@ -155,3 +155,113 @@ export interface DashboardMetrics {
   flaggedCount: number;
   missedCount: number;
 }
+
+export type AvatarFrameId = 'classic' | 'sunburst' | 'emerald' | 'cosmos' | 'champion';
+export type CardSkinId = 'storybook' | 'midnight' | 'forest' | 'royalgold';
+export type PlayerTitleId =
+  | 'rookie'
+  | 'speed_demon'
+  | 'zero_miss'
+  | 'night_owl'
+  | 'boss_slayer'
+  | 'grand_explorer';
+
+export interface StickerDef {
+  id: string;
+  name: string;
+  domain: string;
+  rarity: 'common' | 'epic' | 'golden';
+  emoji: string;
+  description: string;
+}
+
+export interface FactCardEntry {
+  cardId: string;
+  prompt: string;
+  answer: string;
+  explanation: string;
+  domainLabel: string;
+  unlockedAt: number;
+}
+
+export interface LevelGhostRecord {
+  bestPct: number;
+  bestAvgMs: number;
+  bestXP: number;
+}
+
+export interface ChestReward {
+  source: string;
+  xp: number;
+  shields: number;
+  spinTokens: number;
+  sticker?: StickerDef | null;
+}
+
+export interface MascotStage {
+  stage: number;
+  name: string;
+  minLevel: number;
+  badge: string;
+  perkLabel: string;
+}
+
+export interface BountyStatus {
+  id: string;
+  scope: 'daily' | 'weekly';
+  title: string;
+  description: string;
+  current: number;
+  target: number;
+  xpReward: number;
+  spinReward: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface LeagueTierInfo {
+  id: string;
+  name: string;
+  minWeeklyXP: number;
+  accentClass: string;
+  nextLeagueName: string | null;
+  xpToNext: number;
+}
+
+export interface RivalEntry {
+  id: string;
+  name: string;
+  avatarId: AvatarId;
+  title: string;
+  xp: number;
+  isPlayer?: boolean;
+}
+
+export interface GamificationState {
+  loginStreak: number;
+  lastCheckInDate: string | null;
+  claimedCalendarDays: number[]; // 1..7 in current cycle
+  shields: number;
+  activeStreakDates: string[]; // preserved streak dates via shield
+  lastShieldSaveDate: string | null;
+  spinTokens: number;
+  lastRewardedLevel: number;
+  lastDailyGoalRewardDate: string | null;
+  bountyClaimed: Record<string, string[]>;
+  unlockedStickers: string[];
+  unlockedFrames: AvatarFrameId[];
+  equippedFrame: AvatarFrameId;
+  unlockedCardSkins: CardSkinId[];
+  equippedCardSkin: CardSkinId;
+  unlockedTitles: PlayerTitleId[];
+  equippedTitle: PlayerTitleId;
+  claimedStarVaults: number[];
+  claimedSecretIslands: number[];
+  unlockedFacts: FactCardEntry[];
+  levelBestScores: Record<number, LevelGhostRecord>;
+  suddenDeathBestFloor: number;
+  weeklyXP: { weekKey: string; xp: number };
+  bossesDefeated: number;
+  chestsOpened: number;
+}
+

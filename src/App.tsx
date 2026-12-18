@@ -1,9 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { BarChart3, Download, Search, Settings, Sparkles, Trophy, User, WifiOff } from 'lucide-react';
+import { BarChart3, Download, Gift, Settings, Sparkles, Trophy, User, WifiOff } from 'lucide-react';
 import {
+  AvatarFrameId,
+  BountyStatus,
+  CardSkinId,
+  ChestReward,
   Deck,
   DifficultyMode,
+  FactCardEntry,
+  GamificationState,
+  PlayerTitleId,
   Question,
   QuestionNote,
   ReviewLog,
@@ -13,6 +20,7 @@ import {
   StudyPreferences,
 } from './types/study';
 import {
+  DEFAULT_GAMIFICATION_STATE,
   DEFAULT_PREFERENCES,
   DEFAULT_PROFILE,
   computeDashboardMetrics,
@@ -25,6 +33,7 @@ import {
   saveClaimedMissions,
   saveDailyChallengeDate,
   saveFlaggedIds,
+  saveGamificationState,
   saveLevelStars,
   savePreferences,
   saveQuestionNote,
@@ -35,13 +44,29 @@ import {
 } from './db/storage';
 import { TOTAL_BANK_QUESTIONS, getBankQuestionByIndex, sampleBankQuestions } from './data/questionBank';
 import {
+  LEVELS_PER_TIER,
   RoadmapLevelInfo,
   TOTAL_ROADMAP_LEVELS,
   XP_PER_CORRECT,
   computeLevelProgress,
   getLevelInfo,
 } from './data/roadmapLevels';
-import { computeAwards, computeDailyMissions, computeExplorerPosition } from './data/gamification';
+import {
+  LOGIN_CALENDAR_REWARDS,
+  STAR_VAULT_MILESTONES,
+  STICKERS_CATALOG,
+  WheelSegment,
+  computeAwards,
+  computeBountyBoard,
+  computeDailyMissions,
+  computeExplorerPosition,
+  computeWeeklyLeague,
+  getActiveWeekendEvent,
+  getBossInfoForLevel,
+  getWeekKey,
+  rollMysteryChest,
+  syncCosmeticUnlocks,
+} from './data/gamification';
 import { calculateNextSRS, createInitialSRSState } from './utils/srs';
 import { HapticPattern, triggerHaptic } from './utils/haptics';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
@@ -51,15 +76,23 @@ import { StudySessionView } from './components/StudySessionView';
 import { StatisticsView } from './components/StatisticsView';
 import { ProfileView } from './components/ProfileView';
 import { SettingsView } from './components/SettingsView';
+import { ArcadeTabId, ArcadeView } from './components/ArcadeView';
+import { MysteryChestModal } from './components/MysteryChestModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { TopicPickerModal } from './components/TopicPickerModal';
 
-type AppView = 'dashboard' | 'roadmap' | 'quiz' | 'stats' | 'profile' | 'settings';
+type AppView = 'dashboard' | 'roadmap' | 'quiz' | 'arcade' | 'stats' | 'profile' | 'settings';
 
 function getInitialViewFromUrl(): AppView {
   if (typeof window === 'undefined') return 'dashboard';
   const param = new URLSearchParams(window.location.search).get('view');
-  if (param === 'settings' || param === 'profile' || param === 'stats' || param === 'roadmap') {
+  if (
+    param === 'settings' ||
+    param === 'profile' ||
+    param === 'stats' ||
+    param === 'roadmap' ||
+    param === 'arcade'
+  ) {
     return param;
   }
   return 'dashboard';
@@ -74,14 +107,18 @@ function getCryptoSeed(): number {
   return (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
 }
 
-function getTodayDateString(): string {
-  const d = new Date();
+function formatDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getTodayDateString(): string {
+  return formatDateKey(new Date());
 }
 
 export default function App() {
   const [ready, setReady] = useState(false);
   const [activeView, setActiveView] = useState<AppView>(getInitialViewFromUrl);
+  const [arcadeTab, setArcadeTab] = useState<ArcadeTabId>('rewards');
   const [roadmapInitialLevel, setRoadmapInitialLevel] = useState<number | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [showTopicPicker, setShowTopicPicker] = useState(false);
@@ -97,10 +134,14 @@ export default function App() {
   const [levelStars, setLevelStars] = useState<Record<number, 1 | 2 | 3>>({});
   const [claimedMissions, setClaimedMissions] = useState<Record<string, string[]>>({});
   const [rewardedAwardIds, setRewardedAwardIds] = useState<string[]>([]);
-  const [unlockToast, setUnlockToast] = useState<{ title: string; xp: number } | null>(null);
+  const [gamification, setGamification] = useState<GamificationState>(DEFAULT_GAMIFICATION_STATE);
+  const [pendingChest, setPendingChest] = useState<ChestReward | null>(null);
+  const [unlockToast, setUnlockToast] = useState<{ title: string; xp: number; sub?: string } | null>(null);
 
   const sessionNonceRef = useRef(0);
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
+  const gamificationRef = useRef<GamificationState>(DEFAULT_GAMIFICATION_STATE);
+  gamificationRef.current = gamification;
 
   const [sessionConfig, setSessionConfig] = useState<{
     deck: Deck;
@@ -108,12 +149,27 @@ export default function App() {
     startLevel: number;
     key: number;
     isDaily?: boolean;
+    isSuddenDeath?: boolean;
+    secretIslandIndex?: number;
     activeLevelNumber?: number;
     retryArgs: () => void;
   } | null>(null);
 
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install } = usePWAInstall();
+
+  const commitGamification = useCallback(
+    (updater: (prev: GamificationState) => GamificationState) => {
+      const next = updater(gamificationRef.current);
+      gamificationRef.current = next;
+      setGamification(next);
+      void saveGamificationState(next).then(() => {
+        syncChannelRef.current?.postMessage({ type: 'refresh' });
+      });
+      return next;
+    },
+    []
+  );
 
   const loadAll = useCallback(async () => {
     const data = await initializeStorage();
@@ -128,6 +184,57 @@ export default function App() {
     setLevelStars(data.levelStars);
     setClaimedMissions(data.claimedMissions);
     setRewardedAwardIds(data.rewardedAwardIds);
+
+    let nextGam = data.gamificationState || DEFAULT_GAMIFICATION_STATE;
+    let gamChanged = false;
+
+    // Roll weekly XP cleanly on new ISO week
+    const currWeekKey = getWeekKey();
+    if (nextGam.weeklyXP.weekKey !== currWeekKey) {
+      nextGam = { ...nextGam, weeklyXP: { weekKey: currWeekKey, xp: 0 } };
+      gamChanged = true;
+    }
+
+    // #16 Auto-Equip Streak Freeze Shield if user missed yesterday
+    const now = new Date();
+    const todayKey = formatDateKey(now);
+    const yest = new Date(now);
+    yest.setDate(yest.getDate() - 1);
+    const yesterdayKey = formatDateKey(yest);
+    const twoDays = new Date(now);
+    twoDays.setDate(twoDays.getDate() - 2);
+    const twoDaysKey = formatDateKey(twoDays);
+
+    const activeDays = new Set<string>(nextGam.activeStreakDates || []);
+    for (const log of data.reviewLogs) {
+      activeDays.add(formatDateKey(new Date(log.reviewedAt)));
+    }
+    if (
+      !activeDays.has(todayKey) &&
+      !activeDays.has(yesterdayKey) &&
+      activeDays.has(twoDaysKey) &&
+      nextGam.shields > 0 &&
+      nextGam.lastShieldSaveDate !== yesterdayKey
+    ) {
+      nextGam = {
+        ...nextGam,
+        shields: nextGam.shields - 1,
+        activeStreakDates: [...nextGam.activeStreakDates, yesterdayKey],
+        lastShieldSaveDate: yesterdayKey,
+      };
+      gamChanged = true;
+      setUnlockToast({
+        title: 'Streak Shield Saved Your Streak!',
+        xp: 0,
+        sub: `${nextGam.shields} Shield${nextGam.shields === 1 ? '' : 's'} remaining`,
+      });
+    }
+
+    gamificationRef.current = nextGam;
+    setGamification(nextGam);
+    if (gamChanged) {
+      void saveGamificationState(nextGam);
+    }
     setReady(true);
   }, []);
 
@@ -151,11 +258,17 @@ export default function App() {
     };
   }, [loadAll]);
 
-  // Keep URL query param synced for Settings / Profile / Stats / Roadmap deep-linking
+  // Keep URL query param synced for Settings / Profile / Stats / Roadmap / Arcade deep-linking
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
-    if (activeView === 'settings' || activeView === 'profile' || activeView === 'stats' || activeView === 'roadmap') {
+    if (
+      activeView === 'settings' ||
+      activeView === 'profile' ||
+      activeView === 'stats' ||
+      activeView === 'roadmap' ||
+      activeView === 'arcade'
+    ) {
       url.searchParams.set('view', activeView);
     } else {
       url.searchParams.delete('view');
@@ -196,8 +309,8 @@ export default function App() {
   );
 
   const metrics = useMemo(
-    () => computeDashboardMetrics(srsStates, reviewLogs, preferences, flaggedIds),
-    [srsStates, reviewLogs, preferences, flaggedIds]
+    () => computeDashboardMetrics(srsStates, reviewLogs, preferences, flaggedIds, gamification),
+    [flaggedIds, gamification, preferences, reviewLogs, srsStates]
   );
 
   // Compute total XP from base +10 XP per correct answer + speed/combo/2x question bonuses + clear/mission/award bonusXP
@@ -229,6 +342,31 @@ export default function App() {
     [metrics, todayClaimedIds]
   );
 
+  const totalStars = useMemo(
+    () => Object.values(levelStars).reduce((sum, s) => sum + s, 0),
+    [levelStars]
+  );
+
+  const bounties = useMemo(
+    () => computeBountyBoard(metrics, reviewLogs, gamification, todayStr),
+    [gamification, metrics, reviewLogs, todayStr]
+  );
+
+  const weekendEvent = useMemo(() => getActiveWeekendEvent(), []);
+  const weeklyLeague = useMemo(
+    () => computeWeeklyLeague(gamification.weeklyXP.xp),
+    [gamification.weeklyXP.xp]
+  );
+
+  const arcadeReadyCount = useMemo(() => {
+    const checkInReady = gamification.lastCheckInDate !== todayStr ? 1 : 0;
+    const bountiesReady = bounties.filter((b) => b.completed && !b.claimed).length;
+    const vaultsReady = STAR_VAULT_MILESTONES.filter(
+      (v) => totalStars >= v.stars && !gamification.claimedStarVaults.includes(v.stars)
+    ).length;
+    return checkInReady + gamification.spinTokens + bountiesReady + vaultsReady;
+  }, [bounties, gamification.claimedStarVaults, gamification.lastCheckInDate, gamification.spinTokens, todayStr, totalStars]);
+
   const awards = useMemo(
     () => computeAwards(metrics, reviewLogs, levelProgress.totalXP, levelProgress.currentLevel, levelStars),
     [levelProgress.currentLevel, levelProgress.totalXP, levelStars, metrics, reviewLogs]
@@ -256,6 +394,76 @@ export default function App() {
       syncChannelRef.current?.postMessage({ type: 'refresh' });
     });
   }, [awards, bonusXP, ready, rewardedAwardIds]);
+
+  // #18 Auto Spin Tokens on Level-Up / Daily Goal + Cosmetic Frame/Skin/Title Unlocks
+  useEffect(() => {
+    if (!ready) return;
+    const curr = gamificationRef.current;
+    let next = curr;
+    let changed = false;
+
+    if (levelProgress.currentLevel > curr.lastRewardedLevel) {
+      const gained = Math.min(5, levelProgress.currentLevel - curr.lastRewardedLevel);
+      next = {
+        ...next,
+        spinTokens: next.spinTokens + gained,
+        lastRewardedLevel: levelProgress.currentLevel,
+      };
+      changed = true;
+      setUnlockToast({
+        title: `Level ${levelProgress.currentLevel} Reached!`,
+        xp: 0,
+        sub: `+${gained} Lucky Wheel Spin Token${gained === 1 ? '' : 's'}!`,
+      });
+    }
+
+    if (
+      metrics.todayReviewedCount >= preferences.dailyGoal &&
+      curr.lastDailyGoalRewardDate !== todayStr
+    ) {
+      next = {
+        ...next,
+        spinTokens: next.spinTokens + 1,
+        lastDailyGoalRewardDate: todayStr,
+      };
+      changed = true;
+      setUnlockToast({
+        title: 'Daily Goal Crushed!',
+        xp: 0,
+        sub: '+1 Lucky Wheel Spin Token earned!',
+      });
+    }
+
+    const synced = syncCosmeticUnlocks(next, {
+      currentLevel: levelProgress.currentLevel,
+      totalXP: levelProgress.totalXP,
+      totalReviews: reviewLogs.length,
+      totalStars,
+      fastestCorrectMs: metrics.fastestCorrectMs,
+      bestComboEver: metrics.bestComboEver,
+    });
+    if (synced !== next) {
+      next = synced;
+      changed = true;
+    }
+
+    if (changed) {
+      gamificationRef.current = next;
+      setGamification(next);
+      void saveGamificationState(next);
+    }
+  }, [
+    levelProgress.currentLevel,
+    levelProgress.totalXP,
+    metrics.bestComboEver,
+    metrics.fastestCorrectMs,
+    metrics.todayReviewedCount,
+    preferences.dailyGoal,
+    ready,
+    reviewLogs.length,
+    todayStr,
+    totalStars,
+  ]);
 
   useEffect(() => {
     if (!unlockToast) return;
@@ -446,6 +654,75 @@ export default function App() {
     }
   }, [flaggedIds, startCustomQuestionList]);
 
+  const startSuddenDeath = useCallback(() => {
+    sessionNonceRef.current += 1;
+    const randomSeed = (getCryptoSeed() ^ (Date.now() >>> 0) ^ (sessionNonceRef.current * 8191)) >>> 0;
+    const qs = sampleBankQuestions({
+      count: 60,
+      offset: 0,
+      span: TOTAL_BANK_QUESTIONS,
+      seed: randomSeed,
+      difficultyMode: 'progressive',
+      levelHint: Math.max(5, levelProgress.currentLevel),
+      domainFilters: preferences.selectedTopics,
+      excludeIds: seenQuestionIds,
+    });
+    const suddenDeck: Deck = {
+      id: 'deck-universal',
+      title: 'Sudden Death Endless Rush',
+      description: '1 miss ends your run · Timer accelerates every 5 floors!',
+      createdAt: Date.now(),
+      lastStudiedAt: Date.now(),
+      isSystem: true,
+      questionCount: qs.length,
+    };
+    setSessionConfig({
+      deck: suddenDeck,
+      questions: qs,
+      startLevel: levelProgress.currentLevel,
+      key: Date.now() + sessionNonceRef.current,
+      isSuddenDeath: true,
+      retryArgs: () => startSuddenDeath(),
+    });
+    setActiveView('quiz');
+  }, [levelProgress.currentLevel, preferences.selectedTopics, seenQuestionIds]);
+
+  const startSecretIsland = useCallback(
+    (islandIndex: number) => {
+      sessionNonceRef.current += 1;
+      const randomSeed = (getCryptoSeed() ^ (islandIndex * 31337)) >>> 0;
+      const qs = sampleBankQuestions({
+        count: 8,
+        offset: 0,
+        span: TOTAL_BANK_QUESTIONS,
+        seed: randomSeed,
+        difficultyMode: 'medium',
+        levelHint: levelProgress.currentLevel + 5,
+        domainFilters: preferences.selectedTopics,
+        excludeIds: seenQuestionIds,
+      });
+      const islandDeck: Deck = {
+        id: 'deck-universal',
+        title: `Secret Island #${islandIndex}`,
+        description: 'Hidden Bonus Mini-Quest · Guaranteed Treasure Chest!',
+        createdAt: Date.now(),
+        lastStudiedAt: Date.now(),
+        isSystem: true,
+        questionCount: qs.length,
+      };
+      setSessionConfig({
+        deck: islandDeck,
+        questions: qs,
+        startLevel: levelProgress.currentLevel,
+        key: Date.now() + sessionNonceRef.current,
+        secretIslandIndex: islandIndex,
+        retryArgs: () => startSecretIsland(islandIndex),
+      });
+      setActiveView('quiz');
+    },
+    [levelProgress.currentLevel, preferences.selectedTopics, seenQuestionIds]
+  );
+
   const handleRecordReview = useCallback(
     async (
       question: Question,
@@ -477,11 +754,182 @@ export default function App() {
       setSrsStates((prev) => ({ ...prev, [question.id]: nextState }));
       setReviewLogs((prev) => [log, ...prev]);
 
+      // Track Weekly League XP & unlock Hard-difficulty Fact Cards (#22 & #24)
+      const weekKey = getWeekKey();
+      commitGamification((prev) => {
+        const baseWeekXP = prev.weeklyXP.weekKey === weekKey ? prev.weeklyXP.xp : 0;
+        let nextFacts = prev.unlockedFacts;
+        if (correct && question.difficulty === 3 && !prev.unlockedFacts.some((f) => f.cardId === question.id)) {
+          const entry: FactCardEntry = {
+            cardId: question.id,
+            prompt: question.prompt,
+            answer: question.answer,
+            explanation: question.explanation,
+            domainLabel: question.domainLabel,
+            unlockedAt: now,
+          };
+          nextFacts = [entry, ...prev.unlockedFacts].slice(0, 120);
+        }
+        return {
+          ...prev,
+          weeklyXP: { weekKey, xp: baseWeekXP + xpEarned },
+          unlockedFacts: nextFacts,
+        };
+      });
+
       await Promise.all([saveSRSState(nextState), saveReviewLog(log)]);
       syncChannelRef.current?.postMessage({ type: 'refresh' });
     },
-    [srsStates]
+    [commitGamification, srsStates]
   );
+
+  const addXPAndLeague = useCallback(
+    (amount: number) => {
+      if (amount <= 0) return;
+      const nextBonus = bonusXP + amount;
+      setBonusXP(nextBonus);
+      void saveBonusXP(nextBonus);
+      const weekKey = getWeekKey();
+      commitGamification((prev) => ({
+        ...prev,
+        weeklyXP: {
+          weekKey,
+          xp: (prev.weeklyXP.weekKey === weekKey ? prev.weeklyXP.xp : 0) + amount,
+        },
+      }));
+    },
+    [bonusXP, commitGamification]
+  );
+
+  const handleClaimDailyLogin = useCallback(() => {
+    const curr = gamificationRef.current;
+    if (curr.lastCheckInDate === todayStr) return;
+    const completedCycleCount = curr.claimedCalendarDays.length >= 7 ? 0 : curr.claimedCalendarDays.length;
+    const dayNum = completedCycleCount + 1;
+    const rewardDef = LOGIN_CALENDAR_REWARDS[dayNum - 1] || LOGIN_CALENDAR_REWARDS[0];
+    const nextDays = completedCycleCount === 0 ? [1] : [...curr.claimedCalendarDays, dayNum];
+
+    commitGamification((prev) => ({
+      ...prev,
+      loginStreak: prev.loginStreak + 1,
+      lastCheckInDate: todayStr,
+      claimedCalendarDays: nextDays,
+      spinTokens: prev.spinTokens + rewardDef.spinTokens,
+      shields: prev.shields + rewardDef.shields,
+    }));
+    addXPAndLeague(rewardDef.xp);
+
+    if (dayNum === 7) {
+      setPendingChest(rollMysteryChest('Day 7 Legendary Chest', curr.unlockedStickers, true));
+    } else {
+      setUnlockToast({
+        title: `Day ${dayNum} Check-In Claimed!`,
+        xp: rewardDef.xp,
+        sub: rewardDef.spinTokens > 0 ? `+${rewardDef.spinTokens} Spin Token!` : undefined,
+      });
+    }
+  }, [addXPAndLeague, commitGamification, todayStr]);
+
+  const handleSpinWheel = useCallback(
+    (segment: WheelSegment) => {
+      const curr = gamificationRef.current;
+      if (curr.spinTokens <= 0) return;
+
+      let droppedStickerId: string | null = null;
+      let extraDuplicateXP = 0;
+      let stickerName = '';
+      if (segment.dropSticker) {
+        const locked = STICKERS_CATALOG.filter((s) => !curr.unlockedStickers.includes(s.id));
+        if (locked.length > 0) {
+          const picked = locked[Math.floor(Math.random() * locked.length)];
+          droppedStickerId = picked.id;
+          stickerName = `${picked.emoji} ${picked.name}`;
+        } else {
+          extraDuplicateXP = 60;
+        }
+      }
+
+      commitGamification((prev) => ({
+        ...prev,
+        spinTokens: Math.max(0, prev.spinTokens - 1) + segment.spinTokens,
+        shields: prev.shields + segment.shields,
+        unlockedStickers: droppedStickerId
+          ? [...prev.unlockedStickers, droppedStickerId]
+          : prev.unlockedStickers,
+      }));
+      addXPAndLeague(segment.xp + extraDuplicateXP);
+      setUnlockToast({
+        title: droppedStickerId ? `Sticker Won: ${stickerName}!` : `Wheel Prize: ${segment.label}`,
+        xp: segment.xp + extraDuplicateXP,
+      });
+    },
+    [addXPAndLeague, commitGamification]
+  );
+
+  const handleClaimStarVault = useCallback(
+    (starsTarget: number) => {
+      const vault = STAR_VAULT_MILESTONES.find((v) => v.stars === starsTarget);
+      if (!vault) return;
+      const curr = gamificationRef.current;
+      if (totalStars < vault.stars || curr.claimedStarVaults.includes(vault.stars)) return;
+
+      commitGamification((prev) => ({
+        ...prev,
+        claimedStarVaults: [...prev.claimedStarVaults, vault.stars],
+        spinTokens: prev.spinTokens + vault.spinTokens,
+        shields: prev.shields + vault.shields,
+      }));
+      addXPAndLeague(vault.xpReward);
+      setUnlockToast({
+        title: `${vault.label} Opened!`,
+        xp: vault.xpReward,
+        sub: `+${vault.spinTokens} Spin${vault.shields > 0 ? ` · +${vault.shields} Shield` : ''}`,
+      });
+    },
+    [addXPAndLeague, commitGamification, totalStars]
+  );
+
+  const handleClaimBounty = useCallback(
+    (bounty: BountyStatus) => {
+      const key = bounty.scope === 'weekly' ? getWeekKey() : todayStr;
+      const curr = gamificationRef.current;
+      const existing = curr.bountyClaimed[key] || [];
+      if (existing.includes(bounty.id)) return;
+
+      commitGamification((prev) => ({
+        ...prev,
+        bountyClaimed: {
+          ...prev.bountyClaimed,
+          [key]: [...(prev.bountyClaimed[key] || []), bounty.id],
+        },
+        spinTokens: prev.spinTokens + bounty.spinReward,
+      }));
+      addXPAndLeague(bounty.xpReward);
+      setUnlockToast({
+        title: `Bounty Claimed: ${bounty.title}`,
+        xp: bounty.xpReward,
+        sub: bounty.spinReward > 0 ? `+${bounty.spinReward} Spin Token!` : undefined,
+      });
+    },
+    [addXPAndLeague, commitGamification, todayStr]
+  );
+
+  const handleClaimPendingChest = useCallback(() => {
+    if (!pendingChest) return;
+    const reward = pendingChest;
+    setPendingChest(null);
+    commitGamification((prev) => ({
+      ...prev,
+      shields: prev.shields + reward.shields,
+      spinTokens: prev.spinTokens + reward.spinTokens,
+      chestsOpened: prev.chestsOpened + 1,
+      unlockedStickers:
+        reward.sticker && !prev.unlockedStickers.includes(reward.sticker.id)
+          ? [...prev.unlockedStickers, reward.sticker.id]
+          : prev.unlockedStickers,
+    }));
+    addXPAndLeague(reward.xp);
+  }, [addXPAndLeague, commitGamification, pendingChest]);
 
   const handleClaimMission = useCallback(
     (missionId: string, xpReward: number) => {
@@ -577,6 +1025,9 @@ export default function App() {
     setLevelStars({});
     setClaimedMissions({});
     setRewardedAwardIds([]);
+    gamificationRef.current = DEFAULT_GAMIFICATION_STATE;
+    setGamification(DEFAULT_GAMIFICATION_STATE);
+    setPendingChest(null);
     syncChannelRef.current?.postMessage({ type: 'refresh' });
   }, []);
 
@@ -596,7 +1047,7 @@ export default function App() {
   const claimableMissionsCount = missions.filter((m) => m.completed && !m.claimed).length;
 
   return (
-    <div className="min-h-screen overflow-x-hidden flex flex-col bg-[#FFF9ED] dark:bg-[#13152A] text-[#1E1B4B] dark:text-[#FFF9ED] transition-colors duration-300">
+    <div className="min-h-screen overflow-x-clip flex flex-col bg-[#FFF9ED] dark:bg-[#13152A] text-[#1E1B4B] dark:text-[#FFF9ED] transition-colors duration-300">
       {/* Borderless Playful Header: Rendered on Dashboard Only */}
       {isDashboard && (
         <header className="sticky top-0 z-30 bg-[#FFF9ED]/85 dark:bg-[#13152A]/85 backdrop-blur-md">
@@ -632,18 +1083,6 @@ export default function App() {
               <button
                 onClick={() => {
                   haptic('tap');
-                  setShowPalette(true);
-                }}
-                aria-label="Quick Search & Sprints"
-                title="Quick Search & Sprints (⌘K)"
-                className="p-2.5 rounded-2xl transition-all cursor-pointer text-sky-600 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-white/10"
-              >
-                <Search className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={() => {
-                  haptic('tap');
                   startDailyChallenge();
                 }}
                 aria-label="Daily Quest"
@@ -655,6 +1094,25 @@ export default function App() {
                   <span
                     aria-hidden="true"
                     className="absolute top-2 right-2 w-2 h-2 rounded-full bg-orange-500"
+                  />
+                )}
+              </button>
+
+              <button
+                onClick={() => {
+                  haptic('tap');
+                  setArcadeTab('rewards');
+                  setActiveView('arcade');
+                }}
+                aria-label="Reward Arcade"
+                title="Reward Arcade, Wheel & Collections"
+                className="relative p-2.5 rounded-2xl transition-all cursor-pointer text-sky-600 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-white/10"
+              >
+                <Gift className="w-4 h-4" />
+                {arcadeReadyCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 right-2 w-2 h-2 rounded-full bg-rose-500"
                   />
                 )}
               </button>
@@ -723,6 +1181,7 @@ export default function App() {
               <DashboardView
                 profile={profile}
                 metrics={metrics}
+                gamification={gamification}
                 currentLevel={levelProgress.currentLevel}
                 levelProgressPct={levelProgress.progressPct}
                 levelInfo={levelProgress.levelInfo}
@@ -734,6 +1193,10 @@ export default function App() {
                 earnedAwardsCount={earnedAwardsCount}
                 totalAwardsCount={awards.length}
                 claimableMissionsCount={claimableMissionsCount}
+                arcadeReadyCount={arcadeReadyCount}
+                totalStars={totalStars}
+                weekendEvent={weekendEvent}
+                weeklyLeague={weeklyLeague}
                 timedMode={preferences.timedMode}
                 dailyCompleted={dailyCompleted}
                 selectedTopics={preferences.selectedTopics}
@@ -744,6 +1207,11 @@ export default function App() {
                 }}
                 onQuickPlayCurrentLevel={() => startLevelSession(levelProgress.levelInfo)}
                 onLaunchDailyChallenge={startDailyChallenge}
+                onStartSuddenDeath={startSuddenDeath}
+                onOpenArcade={(tab) => {
+                  setArcadeTab(tab || 'rewards');
+                  setActiveView('arcade');
+                }}
                 onOpenRoadmapAtTier={(startLvl) => {
                   setRoadmapInitialLevel(startLvl);
                   setActiveView('roadmap');
@@ -753,6 +1221,44 @@ export default function App() {
                 onDrillMissed={handleDrillMissed}
                 onDrillFlagged={handleDrillFlagged}
                 onHapticTap={() => haptic('tap')}
+              />
+            </motion.div>
+          )}
+
+          {activeView === 'arcade' && (
+            <motion.div
+              key="view-arcade"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <ArcadeView
+                initialTab={arcadeTab}
+                profile={profile}
+                currentLevel={levelProgress.currentLevel}
+                totalXP={levelProgress.totalXP}
+                totalStars={totalStars}
+                gamification={gamification}
+                bounties={bounties}
+                todayStr={todayStr}
+                onClaimDailyLogin={handleClaimDailyLogin}
+                onSpinWheel={handleSpinWheel}
+                onClaimStarVault={handleClaimStarVault}
+                onClaimBounty={handleClaimBounty}
+                onEquipFrame={(frameId: AvatarFrameId) =>
+                  commitGamification((prev) => ({ ...prev, equippedFrame: frameId }))
+                }
+                onEquipCardSkin={(skinId: CardSkinId) =>
+                  commitGamification((prev) => ({ ...prev, equippedCardSkin: skinId }))
+                }
+                onEquipTitle={(titleId: PlayerTitleId) =>
+                  commitGamification((prev) => ({ ...prev, equippedTitle: titleId }))
+                }
+                onBack={() => setActiveView('dashboard')}
+                onHapticTap={() => haptic('tap')}
+                onHapticWheel={() => haptic('wheel')}
+                onHapticChest={() => haptic('chest')}
               />
             </motion.div>
           )}
@@ -768,6 +1274,8 @@ export default function App() {
               <ProfileView
                 profile={profile}
                 metrics={metrics}
+                gamification={gamification}
+                weeklyLeagueName={weeklyLeague.name}
                 reviewLogs={reviewLogs}
                 currentLevel={levelProgress.currentLevel}
                 levelProgressPct={levelProgress.progressPct}
@@ -782,6 +1290,10 @@ export default function App() {
                 missions={missions}
                 onClaimMission={handleClaimMission}
                 onUpdateProfile={handleUpdateProfile}
+                onOpenArcade={(tab) => {
+                  setArcadeTab(tab || 'wardrobe');
+                  setActiveView('arcade');
+                }}
                 onOpenRoadmap={() => {
                   setRoadmapInitialLevel(null);
                   setActiveView('roadmap');
@@ -803,10 +1315,13 @@ export default function App() {
               <GoldenRoadmap
                 currentLevel={levelProgress.currentLevel}
                 initialWindowLevel={roadmapInitialLevel}
-                selectedTopics={preferences.selectedTopics}
                 avatarId={profile.avatarId}
                 levelStars={levelStars}
-                onOpenTopicPicker={() => setShowTopicPicker(true)}
+                totalStars={totalStars}
+                claimedStarVaults={gamification.claimedStarVaults}
+                claimedSecretIslands={gamification.claimedSecretIslands}
+                onClaimStarVault={handleClaimStarVault}
+                onLaunchSecretIsland={startSecretIsland}
                 onSelectLevel={startLevelSession}
                 onBack={() => setActiveView('dashboard')}
                 onHapticTap={() => haptic('tap')}
@@ -865,79 +1380,168 @@ export default function App() {
             </motion.div>
           )}
 
-          {inActiveSession && sessionConfig && (
-            <motion.div
-              key={`view-quiz-${sessionConfig.key}`}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <StudySessionView
-                key={sessionConfig.key}
-                deck={sessionConfig.deck}
-                questions={sessionConfig.questions}
-                srsStates={srsStates}
-                flaggedIds={flaggedIds}
-                notes={notes}
-                startLevel={sessionConfig.startLevel}
-                currentLevel={levelProgress.currentLevel}
-                currentRankLabel={levelProgress.levelInfo.label}
-                explorerPosition={explorerRank.position}
-                timedMode={preferences.timedMode}
-                autoAdvanceDefault={preferences.autoAdvanceQuiz}
-                onRecordReview={handleRecordReview}
-                onToggleFlag={handleToggleFlag}
-                onSaveNote={handleSaveNote}
-                onRetryMissed={(missed) =>
-                  startCustomQuestionList('Retry Missed Questions', missed)
-                }
-                onPlayNextLevel={
-                  sessionConfig.activeLevelNumber && sessionConfig.activeLevelNumber < TOTAL_ROADMAP_LEVELS
-                    ? () => {
-                        const nextLvl = Math.min(
-                          TOTAL_ROADMAP_LEVELS,
-                          Math.max(levelProgress.currentLevel, sessionConfig.activeLevelNumber! + 1)
-                        );
-                        startLevelSession(getLevelInfo(nextLvl));
-                      }
-                    : undefined
-                }
-                onSessionComplete={(_correctCount, _totalCount, clearBonusXP, stars) => {
-                  const updates: Promise<void>[] = [];
-                  if (clearBonusXP > 0) {
-                    const nextBonus = bonusXP + clearBonusXP;
-                    setBonusXP(nextBonus);
-                    updates.push(saveBonusXP(nextBonus));
+          {inActiveSession && sessionConfig && (() => {
+            const activeLvl = sessionConfig.activeLevelNumber;
+            const bossInfo = activeLvl ? getBossInfoForLevel(activeLvl) : undefined;
+            const ghostRecord = activeLvl ? gamification.levelBestScores[activeLvl] ?? null : null;
+            let realmMasteryActive = false;
+            if (activeLvl) {
+              const tIdx = Math.floor((activeLvl - 1) / LEVELS_PER_TIER);
+              const realmStars = Object.entries(levelStars).reduce((acc, [lStr, st]) => {
+                const lNum = Number(lStr);
+                return Math.floor((lNum - 1) / LEVELS_PER_TIER) === tIdx ? acc + st : acc;
+              }, 0);
+              realmMasteryActive = realmStars >= 6;
+            }
+            return (
+              <motion.div
+                key={`view-quiz-${sessionConfig.key}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <StudySessionView
+                  key={sessionConfig.key}
+                  deck={sessionConfig.deck}
+                  questions={sessionConfig.questions}
+                  srsStates={srsStates}
+                  flaggedIds={flaggedIds}
+                  notes={notes}
+                  startLevel={sessionConfig.startLevel}
+                  currentLevel={levelProgress.currentLevel}
+                  currentRankLabel={levelProgress.levelInfo.label}
+                  explorerPosition={explorerRank.position}
+                  timedMode={preferences.timedMode}
+                  autoAdvanceDefault={preferences.autoAdvanceQuiz}
+                  equippedCardSkin={gamification.equippedCardSkin}
+                  bossInfo={bossInfo}
+                  isSuddenDeath={sessionConfig.isSuddenDeath}
+                  suddenDeathBestFloor={gamification.suddenDeathBestFloor}
+                  weekendBoostActive={Boolean(weekendEvent?.active)}
+                  realmMasteryActive={realmMasteryActive}
+                  personalBestGhost={ghostRecord}
+                  onRecordReview={handleRecordReview}
+                  onToggleFlag={handleToggleFlag}
+                  onSaveNote={handleSaveNote}
+                  onRetryMissed={(missed, isSecondWind) =>
+                    startCustomQuestionList(
+                      isSecondWind ? 'Second Wind Comeback!' : 'Retry Missed Questions',
+                      missed
+                    )
                   }
-                  if (sessionConfig.activeLevelNumber) {
-                    const lvl = sessionConfig.activeLevelNumber;
-                    const existingStars = levelStars[lvl] || 0;
-                    if (stars > existingStars) {
-                      const nextStars = { ...levelStars, [lvl]: stars };
-                      setLevelStars(nextStars);
-                      updates.push(saveLevelStars(nextStars));
+                  onPlayNextLevel={
+                    activeLvl && activeLvl < TOTAL_ROADMAP_LEVELS
+                      ? () => {
+                          const nextLvl = Math.min(
+                            TOTAL_ROADMAP_LEVELS,
+                            Math.max(levelProgress.currentLevel, activeLvl + 1)
+                          );
+                          startLevelSession(getLevelInfo(nextLvl));
+                        }
+                      : undefined
+                  }
+                  onSessionComplete={(correctCount, totalCount, clearBonusXP, stars, avgMs, totalEarnedXP) => {
+                    const updates: Promise<void>[] = [];
+                    if (clearBonusXP > 0) {
+                      addXPAndLeague(clearBonusXP);
                     }
-                  }
-                  if (sessionConfig.isDaily) {
-                    setDailyChallengeDate(todayStr);
-                    updates.push(saveDailyChallengeDate(todayStr));
-                  }
-                  if (updates.length > 0) {
-                    void Promise.all(updates).then(() => {
-                      syncChannelRef.current?.postMessage({ type: 'refresh' });
+                    const winPct = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
+
+                    if (activeLvl) {
+                      const existingStars = levelStars[activeLvl] || 0;
+                      if (stars > existingStars) {
+                        const nextStars = { ...levelStars, [activeLvl]: stars };
+                        setLevelStars(nextStars);
+                        updates.push(saveLevelStars(nextStars));
+                      }
+                    }
+
+                    if (sessionConfig.isDaily) {
+                      setDailyChallengeDate(todayStr);
+                      updates.push(saveDailyChallengeDate(todayStr));
+                    }
+
+                    // Update Ghosts, Boss victories, Sudden Death Floor, Secret Islands & Mystery Chest Drops
+                    const currGam = gamificationRef.current;
+                    const isBossWin = Boolean(bossInfo?.isBoss && winPct >= 50);
+                    const isSecretWin = Boolean(sessionConfig.secretIslandIndex && winPct >= 50);
+
+                    commitGamification((prev) => {
+                      let nextBestScores = prev.levelBestScores;
+                      if (activeLvl) {
+                        const prevGhost = prev.levelBestScores[activeLvl];
+                        const improved =
+                          !prevGhost ||
+                          winPct > prevGhost.bestPct ||
+                          (winPct === prevGhost.bestPct && avgMs < prevGhost.bestAvgMs);
+                        if (improved) {
+                          nextBestScores = {
+                            ...prev.levelBestScores,
+                            [activeLvl]: {
+                              bestPct: winPct,
+                              bestAvgMs: avgMs,
+                              bestXP: Math.max(prevGhost?.bestXP || 0, totalEarnedXP),
+                            },
+                          };
+                        }
+                      }
+
+                      const nextSecretIslands =
+                        isSecretWin &&
+                        sessionConfig.secretIslandIndex &&
+                        !prev.claimedSecretIslands.includes(sessionConfig.secretIslandIndex)
+                          ? [...prev.claimedSecretIslands, sessionConfig.secretIslandIndex]
+                          : prev.claimedSecretIslands;
+
+                      return {
+                        ...prev,
+                        levelBestScores: nextBestScores,
+                        bossesDefeated: prev.bossesDefeated + (isBossWin ? 1 : 0),
+                        suddenDeathBestFloor:
+                          sessionConfig.isSuddenDeath && correctCount > prev.suddenDeathBestFloor
+                            ? correctCount
+                            : prev.suddenDeathBestFloor,
+                        claimedSecretIslands: nextSecretIslands,
+                      };
                     });
-                  }
-                }}
-                onExit={() => {
-                  setSessionConfig(null);
-                  setActiveView('roadmap');
-                }}
-                onRestartQuiz={sessionConfig.retryArgs}
-                onHaptic={(pattern, comboCount) => haptic(pattern, comboCount)}
-              />
-            </motion.div>
-          )}
+
+                    // Mystery Chest Drops (#2)
+                    if (isBossWin) {
+                      setPendingChest(
+                        rollMysteryChest(`Boss Victory: ${bossInfo?.bossName}`, currGam.unlockedStickers, true)
+                      );
+                    } else if (isSecretWin) {
+                      setPendingChest(
+                        rollMysteryChest(`Secret Island #${sessionConfig.secretIslandIndex}`, currGam.unlockedStickers, true)
+                      );
+                    } else if (stars === 3 && winPct >= 75 && Math.random() < 0.55) {
+                      setPendingChest(
+                        rollMysteryChest('3-Star Victory Chest', currGam.unlockedStickers, false)
+                      );
+                    } else if (winPct >= 50 && Math.random() < 0.25) {
+                      setPendingChest(
+                        rollMysteryChest('Adventure Bonus Chest', currGam.unlockedStickers, false)
+                      );
+                    }
+
+                    if (updates.length > 0) {
+                      void Promise.all(updates).then(() => {
+                        syncChannelRef.current?.postMessage({ type: 'refresh' });
+                      });
+                    }
+                  }}
+                  onExit={() => {
+                    const returnToDashboard = sessionConfig.isSuddenDeath;
+                    setSessionConfig(null);
+                    setActiveView(returnToDashboard ? 'dashboard' : 'roadmap');
+                  }}
+                  onRestartQuiz={sessionConfig.retryArgs}
+                  onHaptic={(pattern, comboCount) => haptic(pattern, comboCount)}
+                />
+              </motion.div>
+            );
+          })()}
         </AnimatePresence>
       </main>
 
@@ -961,7 +1565,7 @@ export default function App() {
         </footer>
       )}
 
-      {/* Award / Mission Unlock Toast */}
+      {/* Award / Mission / Shield Unlock Toast */}
       <AnimatePresence>
         {unlockToast && (
           <motion.div
@@ -970,16 +1574,32 @@ export default function App() {
             exit={{ opacity: 0, y: 12, scale: 0.94 }}
             className="fixed bottom-4 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl border-2 border-amber-400 bg-white dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white shadow-xl"
           >
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-orange-400 flex items-center justify-center text-[#1E1B4B] shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-orange-400 flex items-center justify-center text-[#1E1B4B] shrink-0">
               <Trophy className="w-4 h-4" />
             </div>
             <div>
-              <div className="font-display text-xs font-bold">{unlockToast.title}</div>
-              <div className="font-mono text-[11px] font-bold text-amber-600 dark:text-amber-300">
-                +{unlockToast.xp} Bonus XP Earned!
+              <div className="font-display text-sm font-bold">{unlockToast.title}</div>
+              <div className="font-mono text-xs font-bold text-amber-600 dark:text-amber-300">
+                {unlockToast.sub
+                  ? unlockToast.sub
+                  : unlockToast.xp > 0
+                  ? `+${unlockToast.xp} Bonus XP Earned!`
+                  : 'Reward Unlocked!'}
               </div>
             </div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mystery Chest Tap-to-Open Modal */}
+      <AnimatePresence>
+        {pendingChest && (
+          <MysteryChestModal
+            reward={pendingChest}
+            onClaimAndClose={handleClaimPendingChest}
+            onHapticChest={() => haptic('chest')}
+            onHapticTap={() => haptic('tap')}
+          />
         )}
       </AnimatePresence>
 

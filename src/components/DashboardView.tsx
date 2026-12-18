@@ -2,18 +2,23 @@ import React, { useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
-  Award,
   Bookmark,
   BookOpen,
   ChevronRight,
   Flame,
+  Gift,
   Play,
   RotateCcw,
   Shield,
+  Skull,
   Sparkles,
-  Trophy,
 } from 'lucide-react';
-import { DashboardMetrics, ScholarProfile } from '../types/study';
+import {
+  DashboardMetrics,
+  GamificationState,
+  LeagueTierInfo,
+  ScholarProfile,
+} from '../types/study';
 import {
   RANK_TIERS,
   RoadmapLevelInfo,
@@ -21,13 +26,19 @@ import {
   getLevelInfo,
   getTierForLevel,
 } from '../data/roadmapLevels';
+import {
+  getFrameStyle,
+  getTitleLabel,
+} from '../data/gamification';
 import { SUBJECT_DOMAINS } from '../data/questionBank';
 import { getAvatarImage } from '../assets/cartoonAssets';
 import { RingProgress } from './RingProgress';
+import { ArcadeTabId } from './ArcadeView';
 
 interface DashboardViewProps {
   profile: ScholarProfile;
   metrics: DashboardMetrics;
+  gamification: GamificationState;
   currentLevel: number;
   levelProgressPct: number;
   levelInfo: RoadmapLevelInfo;
@@ -39,6 +50,15 @@ interface DashboardViewProps {
   earnedAwardsCount: number;
   totalAwardsCount: number;
   claimableMissionsCount: number;
+  arcadeReadyCount: number;
+  totalStars: number;
+  weekendEvent: {
+    active: boolean;
+    title: string;
+    subtitle: string;
+    boostedDomainLabel: string;
+  } | null;
+  weeklyLeague: LeagueTierInfo;
   timedMode: boolean;
   dailyCompleted: boolean;
   selectedTopics: string[];
@@ -46,6 +66,8 @@ interface DashboardViewProps {
   onStartQuiz: () => void;
   onQuickPlayCurrentLevel: () => void;
   onLaunchDailyChallenge: () => void;
+  onStartSuddenDeath: () => void;
+  onOpenArcade: (tab?: ArcadeTabId) => void;
   onOpenRoadmapAtTier: (startLevel: number) => void;
   onOpenProfile: () => void;
   onStartDueReview: () => void;
@@ -57,17 +79,14 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   profile,
   metrics,
+  gamification,
   currentLevel,
   levelProgressPct,
   levelInfo,
   totalXP,
   xpInLevel,
   xpPerLevel,
-  explorerPosition,
-  explorerTierStanding,
-  earnedAwardsCount,
-  totalAwardsCount,
-  claimableMissionsCount,
+  arcadeReadyCount,
   timedMode,
   dailyCompleted,
   selectedTopics,
@@ -75,6 +94,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onStartQuiz,
   onQuickPlayCurrentLevel,
   onLaunchDailyChallenge,
+  onStartSuddenDeath,
+  onOpenArcade,
   onOpenRoadmapAtTier,
   onOpenProfile,
   onStartDueReview,
@@ -97,6 +118,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [currentLevel]
   );
 
+  const equippedTitle = useMemo(() => getTitleLabel(gamification.equippedTitle), [gamification.equippedTitle]);
   const avatarSrc = getAvatarImage(profile.avatarId);
 
   const topicSummary = useMemo(() => {
@@ -114,83 +136,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-      className="h-[calc(100dvh-4.75rem)] sm:h-[calc(100dvh-5.75rem)] overflow-hidden flex flex-col justify-between gap-2.5 sm:gap-3"
+      className="min-h-[calc(100dvh-4.75rem)] sm:min-h-[calc(100dvh-5.75rem)] flex flex-col justify-between gap-5 pb-4"
     >
-      {/* Joyful QuizUp Storybook Hero Stage */}
-      <section className="relative flex-1 min-h-0 rounded-[2rem] border-3 border-amber-300/90 dark:border-amber-400/40 bg-gradient-to-b from-[#FFFDF7] via-[#FFF9ED] to-[#EFF9FF] dark:from-[#1B1F3B] dark:via-[#181B36] dark:to-[#151830] bg-atelier-dots atelier-surface flex flex-col items-center justify-center text-center px-4 py-3 sm:px-8 sm:py-4 overflow-hidden">
-        {/* Soft Decorative Pastel Sky Clouds & Sparkles (SVG) */}
-        <svg
-          viewBox="0 0 1000 600"
-          preserveAspectRatio="xMidYMid slice"
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 w-full h-full opacity-60 dark:opacity-25"
-        >
-          <circle cx="110" cy="110" r="90" fill="#FDE68A" fillOpacity="0.32" />
-          <circle cx="890" cy="120" r="100" fill="#BAE6FD" fillOpacity="0.35" />
-          <circle cx="150" cy="510" r="115" fill="#A7F3D0" fillOpacity="0.28" />
-          <circle cx="850" cy="500" r="110" fill="#FBCFE8" fillOpacity="0.28" />
-          <circle cx="500" cy="80" r="180" fill={currentTier.accentHex} fillOpacity="0.06" />
-        </svg>
-
-        {/* Central Gamified Composition */}
-        <div className="relative z-10 w-full max-w-2xl mx-auto flex flex-col items-center">
+      {/* Open Frameless QuizUp Hero Stage */}
+      <div className="relative flex-1 flex flex-col items-center justify-center text-center px-3 py-3 sm:px-8 sm:py-5">
+        <div className="relative z-10 w-full max-w-2xl mx-auto flex flex-col items-center gap-3">
           {/* Top Explorer Crest & Live Gamification Ribbon */}
-          <div className="mb-1.5 sm:mb-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => {
                 onHapticTap();
                 onOpenProfile();
               }}
-              className="group inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-2xl border-2 border-amber-300 dark:border-amber-400/50 bg-white/95 dark:bg-[#23274D] hover:border-sky-400 transition-all cursor-pointer text-xs shadow-xs tabular-nums"
+              className="group inline-flex items-center gap-2.5 pl-2 pr-3.5 py-1.5 rounded-2xl border-2 border-amber-300 dark:border-amber-400/50 bg-white/95 dark:bg-[#23274D] hover:border-sky-400 transition-all cursor-pointer text-xs sm:text-sm shadow-xs tabular-nums"
             >
               <img
                 src={avatarSrc}
                 alt={profile.name}
                 referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-xl object-cover border border-amber-200 shrink-0"
+                className={`w-8 h-8 rounded-xl object-cover shrink-0 ${getFrameStyle(gamification.equippedFrame)}`}
               />
               <span className="font-bold text-[#1E1B4B] dark:text-white">
                 {profile.name}
               </span>
+              <span className="hidden sm:inline text-xs font-bold text-purple-600 dark:text-purple-300">
+                {equippedTitle}
+              </span>
               <span className="font-mono font-bold gold-foil-text">
                 {totalXP.toLocaleString('en-US')} XP
               </span>
-              <span className="hidden sm:inline font-bold text-indigo-900/65 dark:text-indigo-200/80">
-                · {explorerTierStanding}
-              </span>
-              <ChevronRight className="w-3.5 h-3.5 text-amber-500 transition-transform group-hover:translate-x-0.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onHapticTap();
-                onOpenProfile();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl border-2 border-purple-300 dark:border-purple-500/45 bg-purple-50/90 dark:bg-purple-950/40 text-purple-800 dark:text-purple-200 hover:border-amber-400 transition-colors text-[11px] font-bold cursor-pointer tabular-nums"
-              title="View Explorer Position, Missions & Awards"
-            >
-              <Trophy className="w-3.5 h-3.5 text-amber-500" />
-              <span>#{explorerPosition.toLocaleString('en-US')}</span>
-              <span aria-hidden="true" className="opacity-50">·</span>
-              <Award className="w-3.5 h-3.5 text-purple-500 dark:text-purple-300" />
-              <span>{earnedAwardsCount}/{totalAwardsCount}</span>
-              {claimableMissionsCount > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.5 rounded-lg bg-emerald-500 text-white text-[10px] font-extrabold leading-none">
-                  +{claimableMissionsCount} Claim!
-                </span>
-              )}
+              <ChevronRight className="w-4 h-4 text-amber-500 transition-transform group-hover:translate-x-0.5" />
             </button>
           </div>
 
           {/* Friendly Cartoon Headline */}
-          <h1 className="font-display text-2xl sm:text-[32px] leading-tight font-bold tracking-tight text-[#1E1B4B] dark:text-white text-balance">
+          <h1 className="font-display text-2xl sm:text-[34px] leading-tight font-bold tracking-tight text-[#1E1B4B] dark:text-white text-balance">
             QuizUp Brain Adventure
           </h1>
 
           {/* Single Centered Colorful Progress Dial */}
-          <div className="mt-1 sm:mt-1.5">
+          <div className="my-0.5">
             <RingProgress
               value={levelProgressPct}
               subBadge={`Lv ${currentLevel.toLocaleString('en-US')} / 1.2B`}
@@ -205,8 +191,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* Primary Action Buttons */}
-          <div className="mt-2 sm:mt-2.5 w-full max-w-[360px] flex flex-col items-center gap-2">
-            <div className="w-full flex items-stretch gap-2">
+          <div className="w-full max-w-lg flex flex-col items-center gap-3.5">
+            <div className="w-full flex flex-col min-[420px]:flex-row items-stretch gap-3">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}
@@ -214,15 +200,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onHapticTap();
                   onStartQuiz();
                 }}
-                className="group flex-1 relative overflow-hidden inline-flex items-center justify-between px-5 py-3 sm:py-3.5 text-sm sm:text-base font-display font-bold rounded-2xl bg-gradient-to-r from-amber-400 via-orange-400 to-amber-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer whitespace-nowrap"
+                className="group flex-1 relative overflow-hidden inline-flex items-center justify-between gap-4 px-5 sm:px-6 py-3.5 text-sm sm:text-base font-display font-bold rounded-2xl bg-gradient-to-r from-amber-400 via-orange-400 to-amber-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer whitespace-nowrap"
               >
-                <span className="relative inline-flex items-center gap-2">
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Adventure Map</span>
+                <span className="relative inline-flex items-center gap-2.5 shrink-0">
+                  <Play className="w-4 h-4 fill-current shrink-0" />
+                  <span className="text-[18px]">Adventure Map</span>
                 </span>
-                <span className="relative inline-flex items-center gap-1 text-xs font-sans font-extrabold opacity-85">
-                  <span>Lv {currentLevel.toLocaleString('en-US')}</span>
-                  <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+                <span className="relative inline-flex items-center gap-1.5 shrink-0 text-xs font-sans font-extrabold opacity-85 tabular-nums">
+                  <span className="text-[18px]">Lv {currentLevel.toLocaleString('en-US')}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
                 </span>
               </motion.button>
 
@@ -234,24 +220,71 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onQuickPlayCurrentLevel();
                 }}
                 title={`Jump straight into Level ${currentLevel} (${timedMode ? '5s Race' : 'Relaxed'})`}
-                className="px-3.5 py-3 sm:py-3.5 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-500 text-white border-2 border-emerald-600 cartoon-btn-3d cursor-pointer inline-flex items-center gap-1.5 text-xs sm:text-sm font-display font-bold whitespace-nowrap"
+                className="px-5 py-3.5 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-500 text-white border-2 border-emerald-600 cartoon-btn-3d cursor-pointer inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-display font-bold whitespace-nowrap shrink-0"
               >
-                <Sparkles className="w-4 h-4" />
-                <span>Play Now</span>
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span className="text-[18px]">Play Now</span>
+              </motion.button>
+            </div>
+
+            {/* Secondary Adventure Modes: Sudden Death Rush + Reward Arcade */}
+            <div className="w-full grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => {
+                  onHapticTap();
+                  onStartSuddenDeath();
+                }}
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border-2 border-rose-300 dark:border-rose-500/50 bg-rose-50/90 dark:bg-rose-950/35 text-rose-700 dark:text-rose-200 hover:border-rose-400 transition-all cursor-pointer cartoon-btn-3d"
+              >
+                <span className="inline-flex items-center gap-2 font-display text-sm font-bold whitespace-nowrap">
+                  <Skull className="w-4 h-4 shrink-0" />
+                  Sudden Death
+                </span>
+                <span className="font-mono text-xs font-bold tabular-nums opacity-85">
+                  Best Fl.{gamification.suddenDeathBestFloor}
+                </span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => {
+                  onHapticTap();
+                  onOpenArcade('rewards');
+                }}
+                className="relative flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border-2 border-purple-300 dark:border-purple-500/50 bg-purple-50/90 dark:bg-purple-950/35 text-purple-800 dark:text-purple-200 hover:border-purple-400 transition-all cursor-pointer cartoon-btn-3d"
+              >
+                <span className="inline-flex items-center gap-2 font-display text-sm font-bold whitespace-nowrap">
+                  <Gift className="w-4 h-4 shrink-0" />
+                  Reward Arcade
+                </span>
+                {arcadeReadyCount > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white font-mono text-xs font-bold tabular-nums">
+                    {arcadeReadyCount} Ready
+                  </span>
+                ) : (
+                  <span className="font-mono text-xs font-bold tabular-nums opacity-85">
+                    {gamification.spinTokens} Spins
+                  </span>
+                )}
               </motion.button>
             </div>
 
             {/* Topic Chooser + Quick Drills Row */}
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={() => {
                   onHapticTap();
                   onOpenTopicPicker();
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border-2 border-sky-300 dark:border-sky-500/50 bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 hover:border-amber-400 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl border-2 border-sky-300 dark:border-sky-500/50 bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 hover:border-amber-400 transition-colors cursor-pointer"
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <BookOpen className="w-4 h-4" />
                 Topics: {topicSummary}
               </button>
 
@@ -262,9 +295,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onHapticTap();
                     onLaunchDailyChallenge();
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl border-2 border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 hover:border-orange-400 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl border-2 border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 hover:border-orange-400 transition-colors cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-4 h-4" />
                   Daily Quest
                 </button>
               )}
@@ -275,7 +308,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onHapticTap();
                     onStartDueReview();
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl border-2 border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 transition-colors cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-bold rounded-xl border-2 border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 transition-colors cursor-pointer tabular-nums"
                 >
                   Due ({metrics.dueTodayCount})
                 </button>
@@ -287,9 +320,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onHapticTap();
                     onDrillMissed();
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl border-2 border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-200 transition-colors cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-bold rounded-xl border-2 border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-200 transition-colors cursor-pointer tabular-nums"
                 >
-                  <RotateCcw className="w-3 h-3" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                   Retry ({metrics.missedCount})
                 </button>
               )}
@@ -300,52 +333,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onHapticTap();
                     onDrillFlagged();
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl border-2 border-purple-300 dark:border-purple-500/40 bg-purple-50 dark:bg-purple-950/35 text-purple-700 dark:text-purple-200 transition-colors cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-bold rounded-xl border-2 border-purple-300 dark:border-purple-500/40 bg-purple-50 dark:bg-purple-950/35 text-purple-700 dark:text-purple-200 transition-colors cursor-pointer tabular-nums"
                 >
-                  <Bookmark className="w-3 h-3" />
+                  <Bookmark className="w-3.5 h-3.5" />
                   Saved ({metrics.flaggedCount})
                 </button>
               )}
             </div>
           </div>
         </div>
-      </section>
+      </div>
 
       {/* Bottom Adventure Telemetry & 12-Kingdom Horizon Trail */}
-      <section className="shrink-0 flex flex-col sm:flex-row items-center justify-between gap-2.5 px-2 py-0.5">
-        <div className="flex items-center gap-3.5 sm:gap-5 text-center sm:text-left shrink-0">
+      <section className="shrink-0 flex flex-col sm:flex-row items-center justify-between gap-3 px-2 py-1">
+        <div className="flex items-center gap-4 sm:gap-6 text-center sm:text-left shrink-0">
           <div>
-            <div className="font-mono text-xs sm:text-sm font-bold gold-foil-text tabular-nums">
+            <div className="font-mono text-sm sm:text-base font-bold gold-foil-text tabular-nums">
               {totalXP.toLocaleString('en-US')}
             </div>
-            <div className="text-[10px] font-bold text-indigo-950/60 dark:text-indigo-200/70">Total XP</div>
+            <div className="text-xs font-bold text-indigo-950/65 dark:text-indigo-200/75">Total XP</div>
           </div>
-          <div className="h-5 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
+          <div className="h-6 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
           <div>
-            <div className="font-mono text-xs sm:text-sm font-bold text-[#1E1B4B] dark:text-white tabular-nums">
+            <div className="font-mono text-sm sm:text-base font-bold text-[#1E1B4B] dark:text-white tabular-nums">
               {metrics.todayReviewedCount}/{metrics.dailyGoal}
             </div>
-            <div className="text-[10px] font-bold text-indigo-950/60 dark:text-indigo-200/70">Daily Goal</div>
+            <div className="text-xs font-bold text-indigo-950/65 dark:text-indigo-200/75">Daily Goal</div>
           </div>
-          <div className="h-5 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
+          <div className="h-6 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
           <div>
-            <div className="font-mono text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-300 tabular-nums">
+            <div className="font-mono text-sm sm:text-base font-bold text-emerald-600 dark:text-emerald-300 tabular-nums">
               {metrics.retentionRate}%
             </div>
-            <div className="text-[10px] font-bold text-indigo-950/60 dark:text-indigo-200/70">Accuracy</div>
+            <div className="text-xs font-bold text-indigo-950/65 dark:text-indigo-200/75">Accuracy</div>
           </div>
-          <div className="h-5 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
+          <div className="h-6 w-0.5 rounded-full bg-amber-200 dark:bg-white/10" aria-hidden="true" />
           <div>
-            <div className="inline-flex items-center gap-1 font-mono text-xs sm:text-sm font-bold text-orange-600 dark:text-orange-300 tabular-nums">
-              <Flame className="w-3.5 h-3.5" />
+            <div className="inline-flex items-center gap-1 font-mono text-sm sm:text-base font-bold text-orange-600 dark:text-orange-300 tabular-nums">
+              <Flame className="w-4 h-4" />
               <span>{metrics.streakDays}d</span>
               {metrics.streakShields > 0 && (
-                <span title={`${metrics.streakShields} Streak Shield(s)`} className="inline-flex">
-                  <Shield className="w-3 h-3 text-sky-500" />
+                <span title={`${metrics.streakShields} Streak Shield(s)`} className="inline-flex items-center gap-0.5 text-xs text-sky-600 dark:text-sky-300">
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{metrics.streakShields}</span>
                 </span>
               )}
             </div>
-            <div className="text-[10px] font-bold text-indigo-950/60 dark:text-indigo-200/70">Streak</div>
+            <div className="text-xs font-bold text-indigo-950/65 dark:text-indigo-200/75">Streak</div>
           </div>
         </div>
 
@@ -379,10 +413,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   }`}
                 />
                 <span
-                  className={`hidden md:block text-[9px] font-bold tracking-tight transition-colors whitespace-nowrap ${
+                  className={`hidden md:block text-[11px] font-bold tracking-tight transition-colors whitespace-nowrap ${
                     isActiveTier
                       ? 'text-[#1E1B4B] dark:text-amber-300'
-                      : 'text-indigo-950/50 dark:text-indigo-200/60 group-hover:text-[#1E1B4B] dark:group-hover:text-white'
+                      : 'text-indigo-950/55 dark:text-indigo-200/65 group-hover:text-[#1E1B4B] dark:group-hover:text-white'
                   }`}
                 >
                   {tier.name === 'Apex Legend' ? 'Apex' : tier.name === 'Grandmaster' ? 'Grand' : tier.name}
@@ -395,3 +429,4 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     </motion.div>
   );
 };
+

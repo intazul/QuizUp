@@ -2,6 +2,7 @@ import {
   Deck,
   DifficultyLevel,
   DomainStat,
+  GamificationState,
   QuestionNote,
   ReviewLog,
   SRSState,
@@ -38,6 +39,34 @@ export const DEFAULT_PREFERENCES: StudyPreferences = {
   newCardsPerSession: 15,
   quizLength: 10,
   selectedTopics: [],
+};
+
+export const DEFAULT_GAMIFICATION_STATE: GamificationState = {
+  loginStreak: 0,
+  lastCheckInDate: null,
+  claimedCalendarDays: [],
+  shields: 1,
+  activeStreakDates: [],
+  lastShieldSaveDate: null,
+  spinTokens: 1, // Starter Lucky Spin token!
+  lastRewardedLevel: 1,
+  lastDailyGoalRewardDate: null,
+  bountyClaimed: {},
+  unlockedStickers: [],
+  unlockedFrames: ['classic'],
+  equippedFrame: 'classic',
+  unlockedCardSkins: ['storybook'],
+  equippedCardSkin: 'storybook',
+  unlockedTitles: ['rookie'],
+  equippedTitle: 'rookie',
+  claimedStarVaults: [],
+  claimedSecretIslands: [],
+  unlockedFacts: [],
+  levelBestScores: {},
+  suddenDeathBestFloor: 0,
+  weeklyXP: { weekKey: '', xp: 0 },
+  bossesDefeated: 0,
+  chestsOpened: 0,
 };
 
 function openDB(): Promise<IDBDatabase> {
@@ -123,6 +152,7 @@ export async function initializeStorage(): Promise<{
   levelStars: Record<number, 1 | 2 | 3>;
   claimedMissions: Record<string, string[]>;
   rewardedAwardIds: string[];
+  gamificationState: GamificationState;
 }> {
   let storedDecks = await getAllFromStore<Deck>(STORE_DECKS);
   const storedIds = new Set(storedDecks.map((d) => d.id));
@@ -145,6 +175,7 @@ export async function initializeStorage(): Promise<{
     levelStars,
     claimedMissions,
     rewardedAwardIds,
+    rawGamState,
   ] = await Promise.all([
     getAllFromStore<SRSState>(STORE_SRS),
     getAllFromStore<ReviewLog>(STORE_LOGS),
@@ -157,6 +188,7 @@ export async function initializeStorage(): Promise<{
     getMeta<Record<number, 1 | 2 | 3>>('levelStars', {}),
     getMeta<Record<string, string[]>>('claimedMissions', {}),
     getMeta<string[]>('rewardedAwardIds', []),
+    getMeta<Partial<GamificationState>>('gamificationState', {}),
   ]);
 
   const srsMap: Record<string, SRSState> = {};
@@ -184,6 +216,14 @@ export async function initializeStorage(): Promise<{
     levelStars: levelStars || {},
     claimedMissions: claimedMissions || {},
     rewardedAwardIds: Array.isArray(rewardedAwardIds) ? rewardedAwardIds : [],
+    gamificationState: {
+      ...DEFAULT_GAMIFICATION_STATE,
+      ...rawGamState,
+      weeklyXP: rawGamState.weeklyXP || DEFAULT_GAMIFICATION_STATE.weeklyXP,
+      unlockedFrames: Array.isArray(rawGamState.unlockedFrames) && rawGamState.unlockedFrames.length > 0 ? rawGamState.unlockedFrames : ['classic'],
+      unlockedCardSkins: Array.isArray(rawGamState.unlockedCardSkins) && rawGamState.unlockedCardSkins.length > 0 ? rawGamState.unlockedCardSkins : ['storybook'],
+      unlockedTitles: Array.isArray(rawGamState.unlockedTitles) && rawGamState.unlockedTitles.length > 0 ? rawGamState.unlockedTitles : ['rookie'],
+    },
   };
 }
 
@@ -227,6 +267,10 @@ export async function saveRewardedAwardIds(ids: string[]): Promise<void> {
   await putInStore(STORE_META, { key: 'rewardedAwardIds', value: ids });
 }
 
+export async function saveGamificationState(state: GamificationState): Promise<void> {
+  await putInStore(STORE_META, { key: 'gamificationState', value: state });
+}
+
 export async function saveQuestionNote(note: QuestionNote): Promise<void> {
   if (!note.note.trim()) {
     await deleteFromStore(STORE_NOTES, note.cardId);
@@ -248,6 +292,7 @@ export async function exportAllOfflineData(): Promise<string> {
     levelStars,
     claimedMissions,
     rewardedAwardIds,
+    gamificationState,
   ] = await Promise.all([
     getAllFromStore<SRSState>(STORE_SRS),
     getAllFromStore<ReviewLog>(STORE_LOGS),
@@ -260,12 +305,13 @@ export async function exportAllOfflineData(): Promise<string> {
     getMeta<Record<number, 1 | 2 | 3>>('levelStars', {}),
     getMeta<Record<string, string[]>>('claimedMissions', {}),
     getMeta<string[]>('rewardedAwardIds', []),
+    getMeta<GamificationState>('gamificationState', DEFAULT_GAMIFICATION_STATE),
   ]);
   return JSON.stringify(
     {
       app: 'QuizUp',
       exportedAt: new Date().toISOString(),
-      version: 3,
+      version: 4,
       srsStates,
       reviewLogs,
       preferences,
@@ -277,6 +323,7 @@ export async function exportAllOfflineData(): Promise<string> {
       levelStars,
       claimedMissions,
       rewardedAwardIds,
+      gamificationState,
     },
     null,
     2
@@ -322,6 +369,12 @@ export async function importOfflineData(jsonString: string): Promise<void> {
   if (Array.isArray(parsed.rewardedAwardIds)) {
     await saveRewardedAwardIds(parsed.rewardedAwardIds as string[]);
   }
+  if (parsed.gamificationState && typeof parsed.gamificationState === 'object') {
+    await saveGamificationState({
+      ...DEFAULT_GAMIFICATION_STATE,
+      ...(parsed.gamificationState as Partial<GamificationState>),
+    });
+  }
   if (Array.isArray(parsed.notes)) {
     for (const n of parsed.notes as QuestionNote[]) {
       await putInStore(STORE_NOTES, n);
@@ -346,6 +399,7 @@ export async function resetAllProgress(): Promise<void> {
     saveLevelStars({}),
     saveClaimedMissions({}),
     saveRewardedAwardIds([]),
+    saveGamificationState(DEFAULT_GAMIFICATION_STATE),
   ]);
 }
 
@@ -367,7 +421,8 @@ export function computeDashboardMetrics(
   srsStates: Record<string, SRSState>,
   reviewLogs: ReviewLog[],
   preferences: StudyPreferences,
-  flaggedIds: string[] = []
+  flaggedIds: string[] = [],
+  gamificationState: GamificationState = DEFAULT_GAMIFICATION_STATE
 ) {
   const now = Date.now();
   const startOfToday = new Date();
@@ -413,21 +468,23 @@ export function computeDashboardMetrics(
     }
   }
 
-  const streakShields = Math.min(3, 1 + Math.floor(correctLogs / 50));
+  const streakShields = gamificationState.shields;
 
-  const activeDayKeys = new Set<string>();
+  const activeDayKeys = new Set<string>(gamificationState.activeStreakDates || []);
   for (const log of reviewLogs) {
     const d = new Date(log.reviewedAt);
-    activeDayKeys.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+    activeDayKeys.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
   }
   let streakDays = 0;
   const cursor = new Date();
-  const todayKey = `${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`;
+  const fmtKey = (dt: Date) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const todayKey = fmtKey(cursor);
   if (!activeDayKeys.has(todayKey)) {
     cursor.setDate(cursor.getDate() - 1);
   }
   while (true) {
-    const key = `${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`;
+    const key = fmtKey(cursor);
     if (activeDayKeys.has(key)) {
       streakDays++;
       cursor.setDate(cursor.getDate() - 1);

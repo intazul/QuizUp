@@ -10,6 +10,7 @@ import {
   Flame,
   Gift,
   Lock,
+  Palette,
   Shield,
   Sparkles,
   Target,
@@ -25,6 +26,7 @@ import {
   DailyMissionStatus,
   DashboardMetrics,
   DifficultyLevel,
+  GamificationState,
   ReviewLog,
   ScholarProfile,
 } from '../types/study';
@@ -34,11 +36,19 @@ import {
   TOTAL_ROADMAP_LEVELS,
   XP_PER_CORRECT,
 } from '../data/roadmapLevels';
+import {
+  getFrameStyle,
+  getMascotEvolution,
+  getTitleLabel,
+} from '../data/gamification';
 import { AVATAR_CHOICES, CARTOON_ASSETS, getAvatarImage } from '../assets/cartoonAssets';
+import { ArcadeTabId } from './ArcadeView';
 
 interface ProfileViewProps {
   profile: ScholarProfile;
   metrics: DashboardMetrics;
+  gamification?: GamificationState;
+  weeklyLeagueName?: string;
   reviewLogs: ReviewLog[];
   currentLevel: number;
   levelProgressPct: number;
@@ -53,6 +63,7 @@ interface ProfileViewProps {
   missions: DailyMissionStatus[];
   onClaimMission: (missionId: string, xpReward: number) => void;
   onUpdateProfile: (next: ScholarProfile) => Promise<void>;
+  onOpenArcade?: (tab?: ArcadeTabId) => void;
   onOpenRoadmap: () => void;
   onBack: () => void;
   onHapticTap: () => void;
@@ -88,6 +99,8 @@ const CATEGORY_ICON: Record<AwardStatus['category'], React.FC<{ className?: stri
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   metrics,
+  gamification,
+  weeklyLeagueName,
   reviewLogs,
   currentLevel,
   levelProgressPct,
@@ -102,6 +115,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   missions,
   onClaimMission,
   onUpdateProfile,
+  onOpenArcade,
   onOpenRoadmap,
   onBack,
   onHapticTap,
@@ -111,6 +125,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftMotto, setDraftMotto] = useState(profile.motto);
   const [draftAvatar, setDraftAvatar] = useState<AvatarId>(profile.avatarId || 'owl');
   const [awardFilter, setAwardFilter] = useState<'all' | 'earned' | AwardStatus['category']>('all');
+
+  const mascot = useMemo(() => getMascotEvolution(currentLevel), [currentLevel]);
+  const equippedTitle = useMemo(
+    () => getTitleLabel(gamification?.equippedTitle || 'rookie'),
+    [gamification?.equippedTitle]
+  );
+  const frameStyle = useMemo(
+    () => getFrameStyle(gamification?.equippedFrame || 'classic'),
+    [gamification?.equippedFrame]
+  );
 
   const correctCount = useMemo(
     () => reviewLogs.filter((l) => l.correct).length,
@@ -160,54 +184,72 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       className="max-w-5xl mx-auto space-y-6 pb-8"
     >
       {/* Top Return Row */}
-      <div className="flex items-center justify-between pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
         <button
           type="button"
           onClick={() => {
             onHapticTap();
             onBack();
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-xs font-bold text-[#1E1B4B] dark:text-white hover:border-amber-400 transition-colors cursor-pointer cartoon-btn-3d"
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-sm font-bold text-[#1E1B4B] dark:text-white hover:border-amber-400 transition-colors cursor-pointer cartoon-btn-3d"
         >
           <ArrowLeft className="w-4 h-4" />
           Dashboard
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            onHapticTap();
-            onOpenRoadmap();
-          }}
-          className="px-4 py-2 text-xs font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer"
-        >
-          Open Adventure Map
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenArcade && (
+            <button
+              type="button"
+              onClick={() => {
+                onHapticTap();
+                onOpenArcade('wardrobe');
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-2xl border-2 border-purple-300 dark:border-purple-500/45 bg-purple-50 dark:bg-purple-950/35 text-purple-800 dark:text-purple-200 hover:border-purple-400 transition-colors cursor-pointer cartoon-btn-3d"
+            >
+              <Palette className="w-4 h-4" />
+              Wardrobe & Stickers
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onHapticTap();
+              onOpenRoadmap();
+            }}
+            className="px-4 py-2.5 text-sm font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer"
+          >
+            Open Adventure Map
+          </button>
+        </div>
       </div>
 
       {/* Hero Explorer Passport Card */}
       <section className="relative rounded-[2rem] border-3 border-amber-300 dark:border-amber-400/50 bg-gradient-to-br from-[#FFFDF7] via-amber-50/70 to-sky-50/70 dark:from-[#1B1F3B] dark:via-[#22274B] dark:to-[#18223D] p-6 sm:p-8 overflow-hidden atelier-surface">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-7">
           <div className="flex items-start sm:items-center gap-5">
-            <div className="relative shrink-0 w-24 h-24 sm:w-28 sm:h-28 rounded-3xl border-3 border-white dark:border-amber-300/60 overflow-hidden bg-amber-100 shadow-lg">
+            <div className={`relative shrink-0 w-24 h-24 sm:w-28 sm:h-28 rounded-3xl overflow-hidden bg-amber-100 ${frameStyle}`}>
               <img
                 src={avatarSrc}
                 alt={profile.name}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              <span className="absolute bottom-1 inset-x-1 text-center py-0.5 rounded-lg bg-[#1E1B4B]/85 text-amber-300 font-mono text-[9px] font-bold uppercase tracking-wider truncate px-1">
+              <span className="absolute bottom-1 inset-x-1 text-center py-0.5 rounded-lg bg-[#1E1B4B]/85 text-amber-300 font-mono text-[10px] font-bold uppercase tracking-wider truncate px-1">
                 {levelInfo.rankName}
               </span>
             </div>
 
-            <div className="space-y-1.5 min-w-0">
+            <div className="space-y-2 min-w-0">
               {!editing ? (
                 <>
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#1E1B4B] dark:text-white truncate">
                       {profile.name}
                     </h1>
+                    <span className="px-2.5 py-1 rounded-xl bg-purple-100 dark:bg-purple-950/50 border border-purple-300 dark:border-purple-500/40 text-xs font-bold text-purple-700 dark:text-purple-200">
+                      {equippedTitle}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
@@ -218,18 +260,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         setEditing(true);
                       }}
                       aria-label="Edit profile and avatar"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border-2 border-amber-200 dark:border-white/15 bg-white/80 dark:bg-white/10 text-xs font-bold text-amber-600 dark:text-amber-300 hover:border-amber-400 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-xl border-2 border-amber-200 dark:border-white/15 bg-white/80 dark:bg-white/10 text-xs font-bold text-amber-700 dark:text-amber-300 hover:border-amber-400 transition-colors cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" /> Customize
                     </button>
                   </div>
-                  <p className="font-semibold italic text-xs sm:text-sm text-indigo-900/75 dark:text-indigo-200/80">
+                  <p className="font-semibold italic text-sm text-indigo-900/75 dark:text-indigo-200/80">
                     “{profile.motto}”
                   </p>
-                  <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold text-[#1E1B4B] dark:text-white tabular-nums">
-                    <span className="text-sky-600 dark:text-sky-300">{levelInfo.realmName}</span>
+                  <div className="pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm font-bold text-[#1E1B4B] dark:text-white tabular-nums">
+                    <span>{mascot.current.badge} {mascot.current.name}</span>
+                    {weeklyLeagueName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-600 dark:text-amber-300">{weeklyLeagueName}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
-                    <span>Lv {currentLevel.toLocaleString('en-US')} / 1,200,000,000</span>
+                    <span className="text-sky-600 dark:text-sky-300">{levelInfo.realmName}</span>
                     <span aria-hidden="true">·</span>
                     <span className="text-emerald-600 dark:text-emerald-300">+{XP_PER_CORRECT} XP+ / right</span>
                   </div>

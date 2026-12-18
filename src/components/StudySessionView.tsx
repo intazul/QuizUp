@@ -13,24 +13,32 @@ import {
   Keyboard,
   PencilLine,
   RotateCcw,
-  Scissors,
-  Snowflake,
+  Skull,
   Sparkles,
   Star,
+  Swords,
   Trophy,
   X,
   Zap,
 } from 'lucide-react';
 import {
+  CardSkinId,
   DIFFICULTY_LABELS,
   Deck,
   DifficultyLevel,
+  LevelGhostRecord,
   Question,
   QuestionNote,
   ReviewRating,
   SRSState,
 } from '../types/study';
-import { calculateQuestionXP, calculateRoundClearBonus } from '../data/gamification';
+import {
+  calculateQuestionXP,
+  calculateRoundClearBonus,
+  getCardSkinStyle,
+  getComboMultiplier,
+  isFeverCombo,
+} from '../data/gamification';
 import { HapticPattern } from '../utils/haptics';
 import { createInitialSRSState, previewIntervals } from '../utils/srs';
 import { CARTOON_ASSETS } from '../assets/cartoonAssets';
@@ -47,6 +55,13 @@ interface StudySessionViewProps {
   explorerPosition: number;
   timedMode: boolean;
   autoAdvanceDefault?: boolean;
+  equippedCardSkin?: CardSkinId;
+  bossInfo?: { isBoss: boolean; bossName: string; rewardMultiplier: number };
+  isSuddenDeath?: boolean;
+  suddenDeathBestFloor?: number;
+  weekendBoostActive?: boolean;
+  realmMasteryActive?: boolean;
+  personalBestGhost?: LevelGhostRecord | null;
   onRecordReview: (
     question: Question,
     rating: ReviewRating,
@@ -56,9 +71,16 @@ interface StudySessionViewProps {
   ) => Promise<void>;
   onToggleFlag: (cardId: string) => void;
   onSaveNote: (cardId: string, note: string) => void;
-  onRetryMissed: (missedQuestions: Question[]) => void;
+  onRetryMissed: (missedQuestions: Question[], isSecondWind?: boolean) => void;
   onPlayNextLevel?: () => void;
-  onSessionComplete?: (correctCount: number, totalCount: number, clearBonusXP: number, stars: 1 | 2 | 3) => void;
+  onSessionComplete?: (
+    correctCount: number,
+    totalCount: number,
+    clearBonusXP: number,
+    stars: 1 | 2 | 3,
+    avgMs: number,
+    totalEarnedXP: number
+  ) => void;
   onExit: () => void;
   onRestartQuiz: () => void;
   onHaptic: (pattern: HapticPattern, comboCount?: number) => void;
@@ -82,7 +104,6 @@ const OPTION_BADGE_COLORS = [
   'bg-emerald-400 text-[#1E1B4B] border-emerald-500',
 ];
 const QUESTION_TIME_LIMIT_MS = 5000;
-const FREEZE_BONUS_MS = 3000;
 
 export const StudySessionView: React.FC<StudySessionViewProps> = ({
   deck,
@@ -96,6 +117,13 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
   explorerPosition,
   timedMode,
   autoAdvanceDefault = false,
+  equippedCardSkin = 'storybook',
+  bossInfo,
+  isSuddenDeath = false,
+  suddenDeathBestFloor = 0,
+  weekendBoostActive = false,
+  realmMasteryActive = false,
+  personalBestGhost = null,
   onRecordReview,
   onToggleFlag,
   onSaveNote,
@@ -109,13 +137,10 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [isTimedOut, setIsTimedOut] = useState(false);
-  const [eliminatedIndices, setEliminatedIndices] = useState<number[]>([]);
-  const [lifelinesLeft, setLifelinesLeft] = useState(2);
-  const [freezesLeft, setFreezesLeft] = useState(1);
   const [doubleBoostsLeft, setDoubleBoostsLeft] = useState(1);
   const [doubleBoostActive, setDoubleBoostActive] = useState(false);
-  const [questionBonusMs, setQuestionBonusMs] = useState(0);
-  const [freezeUsedOnCurrent, setFreezeUsedOnCurrent] = useState(false);
+  const [wagersLeft, setWagersLeft] = useState(1);
+  const [wagerActive, setWagerActive] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(autoAdvanceDefault);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showHint, setShowHint] = useState(false);
@@ -126,14 +151,25 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
 
   const [currentCombo, setCurrentCombo] = useState(0);
   const [maxSessionCombo, setMaxSessionCombo] = useState(0);
-  const [lastBreakdown, setLastBreakdown] = useState<{ total: number; tag: string | null; spentMs: number } | null>(null);
+  const [lastBreakdown, setLastBreakdown] = useState<{
+    total: number;
+    tag: string | null;
+    microMedal?: 'LIGHTNING' | 'BLITZ' | 'CLUTCH' | null;
+    spentMs: number;
+  } | null>(null);
 
   const isAdvancingRef = useRef(false);
   const cardStartTimeRef = useRef<number>(Date.now());
   const sessionStartTimeRef = useRef<number>(Date.now());
   const [elapsedSec, setElapsedSec] = useState(0);
   const [questionElapsedMs, setQuestionElapsedMs] = useState(0);
-  const [timeLeftMs, setTimeLeftMs] = useState(QUESTION_TIME_LIMIT_MS);
+
+  // Sudden Death progressively speeds up every 5 floors!
+  const activeTimeLimitMs = isSuddenDeath
+    ? Math.max(3000, QUESTION_TIME_LIMIT_MS - Math.floor(currentIdx / 5) * 500)
+    : QUESTION_TIME_LIMIT_MS;
+
+  const [timeLeftMs, setTimeLeftMs] = useState(activeTimeLimitMs);
 
   const currentQuestion = questions[currentIdx];
   const isAnswered = selectedIdx !== null || isTimedOut;
@@ -150,24 +186,22 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     cardStartTimeRef.current = Date.now();
     setSelectedIdx(null);
     setIsTimedOut(false);
-    setEliminatedIndices([]);
-    setQuestionBonusMs(0);
-    setFreezeUsedOnCurrent(false);
     setDoubleBoostActive(false);
+    setWagerActive(false);
     setLastBreakdown(null);
     setShowHint(false);
     setShowNoteEditor(false);
     setQuestionElapsedMs(0);
-    setTimeLeftMs(QUESTION_TIME_LIMIT_MS);
+    setTimeLeftMs(activeTimeLimitMs);
     if (currentQuestion) {
       setNoteDraft(notes[currentQuestion.id]?.note || '');
     }
-  }, [currentIdx, currentQuestion?.id]);
+  }, [activeTimeLimitMs, currentIdx, currentQuestion?.id]);
 
-  // Precision countdown (when timedMode=true) or untimed stopwatch (when timedMode=false)
+  // Precision countdown (when timedMode=true or isSuddenDeath) or untimed stopwatch
+  const effectiveTimed = timedMode || isSuddenDeath;
   useEffect(() => {
     if (sessionCompleted || showShortcuts) return;
-    const effectiveLimit = QUESTION_TIME_LIMIT_MS + questionBonusMs;
     const timer = window.setInterval(() => {
       const now = Date.now();
       setElapsedSec(Math.floor((now - sessionStartTimeRef.current) / 1000));
@@ -175,21 +209,21 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
       if (selectedIdx === null && !isTimedOut) {
         const spent = now - cardStartTimeRef.current;
         setQuestionElapsedMs(spent);
-        if (timedMode) {
-          const remaining = Math.max(0, effectiveLimit - spent);
+        if (effectiveTimed) {
+          const remaining = Math.max(0, activeTimeLimitMs - spent);
           setTimeLeftMs(remaining);
           if (remaining <= 0) {
             setIsTimedOut(true);
             setSelectedIdx(-1);
             setCurrentCombo(0);
-            setLastBreakdown({ total: 0, tag: null, spentMs: effectiveLimit });
+            setLastBreakdown({ total: 0, tag: wagerActive ? 'Wager Lost!' : null, spentMs: activeTimeLimitMs });
             onHaptic('error');
           }
         }
       }
     }, 50);
     return () => window.clearInterval(timer);
-  }, [isTimedOut, onHaptic, questionBonusMs, selectedIdx, sessionCompleted, showShortcuts, timedMode]);
+  }, [activeTimeLimitMs, effectiveTimed, isTimedOut, onHaptic, selectedIdx, sessionCompleted, showShortcuts, wagerActive]);
 
   const currentSRS = useMemo(() => {
     if (!currentQuestion) return null;
@@ -209,12 +243,12 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
   const handleSelectOption = useCallback(
     (idx: number) => {
       if (!currentQuestion || selectedIdx !== null || isTimedOut) return;
-      if (eliminatedIndices.includes(idx)) return;
 
       const rawSpent = Date.now() - cardStartTimeRef.current;
-      const spentMs = timedMode
-        ? Math.min(QUESTION_TIME_LIMIT_MS + questionBonusMs, rawSpent)
+      const spentMs = effectiveTimed
+        ? Math.min(activeTimeLimitMs, rawSpent)
         : rawSpent;
+      const remainingMs = effectiveTimed ? Math.max(0, activeTimeLimitMs - rawSpent) : undefined;
 
       const correctIdx = currentQuestion.correctIndices[0] ?? 0;
       const isCorrect = idx === correctIdx;
@@ -229,52 +263,51 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           elapsedMs: spentMs,
           newCombo: nextCombo,
           doubleXPActive: doubleBoostActive,
+          remainingMs,
+          timedMode: effectiveTimed,
+          weekendBoostActive,
+          realmMasteryActive,
         });
-        setLastBreakdown({ total: breakdown.total, tag: breakdown.tag, spentMs });
-        onHaptic(nextCombo >= 2 ? 'combo' : 'success', nextCombo);
+        const wagerBonus = wagerActive ? 50 : 0;
+        const totalWithWager = breakdown.total + wagerBonus;
+        setLastBreakdown({
+          total: totalWithWager,
+          tag: wagerActive ? 'Wager Won +50!' : breakdown.tag,
+          microMedal: breakdown.microMedal,
+          spentMs,
+        });
+        if (bossInfo?.isBoss) {
+          onHaptic('bossHit', nextCombo);
+        } else if (isFeverCombo(nextCombo)) {
+          onHaptic('fever', nextCombo);
+        } else {
+          onHaptic(nextCombo >= 2 ? 'combo' : 'success', nextCombo);
+        }
       } else {
         setCurrentCombo(0);
-        setLastBreakdown({ total: 0, tag: null, spentMs });
+        setLastBreakdown({
+          total: 0,
+          tag: wagerActive ? 'Wager Lost!' : null,
+          spentMs,
+        });
         onHaptic('error');
       }
     },
     [
+      activeTimeLimitMs,
+      bossInfo?.isBoss,
       currentCombo,
       currentQuestion,
       doubleBoostActive,
-      eliminatedIndices,
+      effectiveTimed,
       isTimedOut,
       onHaptic,
-      questionBonusMs,
+      realmMasteryActive,
       selectedIdx,
-      timedMode,
+      wagerActive,
+      weekendBoostActive,
     ]
   );
-
-  const handleUseLifeline = useCallback(() => {
-    if (!currentQuestion || isAnswered || lifelinesLeft <= 0 || eliminatedIndices.length > 0) {
-      return;
-    }
-    const correctIdx = currentQuestion.correctIndices[0] ?? 0;
-    const wrongIndices = currentQuestion.options
-      .map((_, i) => i)
-      .filter((i) => i !== correctIdx);
-    const toEliminate = wrongIndices.slice(0, 2);
-    setEliminatedIndices(toEliminate);
-    setLifelinesLeft((n) => Math.max(0, n - 1));
-    onHaptic('select');
-  }, [currentQuestion, eliminatedIndices.length, isAnswered, lifelinesLeft, onHaptic]);
-
-  const handleUseTimeFreeze = useCallback(() => {
-    if (!timedMode || !currentQuestion || isAnswered || freezesLeft <= 0 || freezeUsedOnCurrent) {
-      return;
-    }
-    setQuestionBonusMs((ms) => ms + FREEZE_BONUS_MS);
-    setTimeLeftMs((ms) => ms + FREEZE_BONUS_MS);
-    setFreezesLeft((n) => Math.max(0, n - 1));
-    setFreezeUsedOnCurrent(true);
-    onHaptic('freeze');
-  }, [currentQuestion, freezeUsedOnCurrent, freezesLeft, isAnswered, onHaptic, timedMode]);
 
   const handleActivateDoubleBoost = useCallback(() => {
     if (!currentQuestion || isAnswered || doubleBoostsLeft <= 0 || doubleBoostActive) {
@@ -284,6 +317,15 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     setDoubleBoostActive(true);
     onHaptic('select');
   }, [currentQuestion, doubleBoostActive, doubleBoostsLeft, isAnswered, onHaptic]);
+
+  const handleActivateWager = useCallback(() => {
+    if (isSuddenDeath || !currentQuestion || isAnswered || wagersLeft <= 0 || wagerActive) {
+      return;
+    }
+    setWagersLeft((n) => Math.max(0, n - 1));
+    setWagerActive(true);
+    onHaptic('select');
+  }, [currentQuestion, isAnswered, isSuddenDeath, onHaptic, wagerActive, wagersLeft]);
 
   const handleAdvance = useCallback(
     async (overrideRating?: ReviewRating) => {
@@ -313,13 +355,28 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
       ];
       setResults(nextResults);
 
-      if (currentIdx + 1 >= questions.length) {
+      const suddenDeathEnded = isSuddenDeath && !isCorrect;
+
+      if (suddenDeathEnded || currentIdx + 1 >= questions.length) {
         onHaptic('complete');
         setSessionCompleted(true);
         const totalCorrect = nextResults.filter((r) => r.correct).length;
-        const clearBonus = calculateRoundClearBonus(totalCorrect, nextResults.length);
+        const avgMs =
+          nextResults.length > 0
+            ? Math.round(nextResults.reduce((s, r) => s + r.elapsedMs, 0) / nextResults.length)
+            : 0;
+        const clearBonus = calculateRoundClearBonus(totalCorrect, nextResults.length, Boolean(bossInfo?.isBoss));
+        const totalSessionXP =
+          nextResults.reduce((s, r) => s + r.xpEarned, 0) + (isSuddenDeath ? totalCorrect * 15 : clearBonus.clearBonusXP);
         if (onSessionComplete) {
-          onSessionComplete(totalCorrect, nextResults.length, clearBonus.clearBonusXP, clearBonus.stars);
+          onSessionComplete(
+            totalCorrect,
+            nextResults.length,
+            isSuddenDeath ? totalCorrect * 15 : clearBonus.clearBonusXP,
+            clearBonus.stars,
+            avgMs,
+            totalSessionXP
+          );
         }
       } else {
         onHaptic('rating');
@@ -327,9 +384,11 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
       }
     },
     [
+      bossInfo?.isBoss,
       currentIdx,
       currentQuestion,
       isAnswered,
+      isSuddenDeath,
       isTimedOut,
       lastBreakdown,
       onHaptic,
@@ -388,16 +447,6 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           handleSelectOption(letterIdx);
           return;
         }
-        if (upper === 'E') {
-          e.preventDefault();
-          handleUseLifeline();
-          return;
-        }
-        if (upper === 'T' && timedMode) {
-          e.preventDefault();
-          handleUseTimeFreeze();
-          return;
-        }
         if (upper === 'X') {
           e.preventDefault();
           handleActivateDoubleBoost();
@@ -434,15 +483,12 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     handleActivateDoubleBoost,
     handleAdvance,
     handleSelectOption,
-    handleUseLifeline,
-    handleUseTimeFreeze,
     isAnswered,
     onExit,
     onHaptic,
     onToggleFlag,
     sessionCompleted,
     showShortcuts,
-    timedMode,
   ]);
 
   if (questions.length === 0) {
@@ -468,8 +514,9 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
   if (sessionCompleted) {
     const total = results.length;
     const correctCount = results.filter((r) => r.correct).length;
-    const clearBonus = calculateRoundClearBonus(correctCount, total);
-    const totalEarnedXP = sessionQuestionXP + clearBonus.clearBonusXP;
+    const clearBonus = calculateRoundClearBonus(correctCount, total, Boolean(bossInfo?.isBoss));
+    const displayBonusXP = isSuddenDeath ? correctCount * 15 : clearBonus.clearBonusXP;
+    const totalEarnedXP = sessionQuestionXP + displayBonusXP;
     const accuracy = total > 0 ? Math.round((correctCount / total) * 100) : 0;
     const avgTime =
       total > 0
@@ -480,6 +527,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
       .reduce<number | null>((min, r) => (min === null || r.elapsedMs < min ? r.elapsedMs : min), null);
     const missedQuestions = results.filter((r) => !r.correct).map((r) => r.question);
     const leveledUp = currentLevel > startLevel;
+    const canSecondWind = !isSuddenDeath && accuracy < 75 && missedQuestions.length > 0 && missedQuestions.length <= 4;
 
     const byDiff: Record<DifficultyLevel, { total: number; correct: number }> = {
       1: { total: 0, correct: 0 },
@@ -502,7 +550,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
             <div className="flex items-center gap-3">
               <Award className="w-6 h-6 shrink-0" />
               <div>
-                <div className="text-xs font-extrabold uppercase tracking-wide opacity-80">Level Up!</div>
+                <div className="text-xs font-extrabold uppercase tracking-wide opacity-80">Level Up + 1 Wheel Spin!</div>
                 <div className="font-display text-base font-bold">
                   Reached Level {currentLevel.toLocaleString('en-US')} · {currentRankLabel}
                 </div>
@@ -524,31 +572,38 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
             />
           </div>
 
-          {/* 3-Star Rating Display */}
-          <div className="flex items-center gap-2 pt-1">
-            {[1, 2, 3].map((s) => (
-              <motion.div
-                key={s}
-                initial={{ scale: 0, rotate: -20 }}
-                animate={{ scale: 1, rotate: 0 }}
-                transition={{ delay: 0.1 * s, type: 'spring', stiffness: 320, damping: 18 }}
-              >
-                <Star
-                  className={`w-8 h-8 ${
-                    s <= clearBonus.stars
-                      ? 'text-amber-400 fill-amber-400 drop-shadow-sm'
-                      : 'text-indigo-200 dark:text-white/15'
-                  }`}
-                />
-              </motion.div>
-            ))}
-          </div>
+          {!isSuddenDeath && (
+            <div className="flex items-center gap-2 pt-1">
+              {[1, 2, 3].map((s) => (
+                <motion.div
+                  key={s}
+                  initial={{ scale: 0, rotate: -20 }}
+                  animate={{ scale: 1, rotate: 0 }}
+                  transition={{ delay: 0.1 * s, type: 'spring', stiffness: 320, damping: 18 }}
+                >
+                  <Star
+                    className={`w-8 h-8 ${
+                      s <= clearBonus.stars
+                        ? 'text-amber-400 fill-amber-400 drop-shadow-sm'
+                        : 'text-indigo-200 dark:text-white/15'
+                    }`}
+                  />
+                </motion.div>
+              ))}
+            </div>
+          )}
 
           <p className="text-xs font-bold text-sky-600 dark:text-sky-300 tabular-nums">
-            {deck.title} · {clearBonus.rankLabel}
+            {deck.title} · {isSuddenDeath ? `Endless Floor ${correctCount} Reached!` : clearBonus.rankLabel}
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#1E1B4B] dark:text-white">
-            Awesome Job!
+            {isSuddenDeath
+              ? correctCount > suddenDeathBestFloor
+                ? 'New Endless Record!'
+                : 'Endless Rush Complete!'
+              : bossInfo?.isBoss && accuracy >= 50
+              ? `${bossInfo.bossName} Defeated!`
+              : 'Awesome Job!'}
           </h1>
           <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border-2 border-purple-200 dark:border-purple-500/40 text-xs font-bold text-purple-700 dark:text-purple-200 tabular-nums">
             <Trophy className="w-3.5 h-3.5 text-amber-500" />
@@ -562,18 +617,20 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
             <div className="font-mono text-2xl sm:text-3xl font-bold gold-foil-text tabular-nums">
               +{totalEarnedXP}
             </div>
-            <div className="text-[11px] font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
-              +{clearBonus.clearBonusXP} clear bonus
+            <div className="text-xs font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
+              +{displayBonusXP} clear bonus
             </div>
           </div>
 
           <div className="p-5 border-2 border-emerald-300 dark:border-emerald-500/40 rounded-3xl bg-emerald-50 dark:bg-emerald-950/30 atelier-surface space-y-1">
-            <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300">Accuracy</div>
-            <div className="font-mono text-2xl sm:text-3xl font-bold text-[#1E1B4B] dark:text-white tabular-nums">
-              {accuracy}%
+            <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+              {isSuddenDeath ? 'Floor Streak' : 'Accuracy'}
             </div>
-            <div className="text-[11px] font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
-              {correctCount} of {total} · {maxSessionCombo}x combo
+            <div className="font-mono text-2xl sm:text-3xl font-bold text-[#1E1B4B] dark:text-white tabular-nums">
+              {isSuddenDeath ? `${correctCount}` : `${accuracy}%`}
+            </div>
+            <div className="text-xs font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
+              {isSuddenDeath ? `Best: Floor ${Math.max(correctCount, suddenDeathBestFloor)}` : `${correctCount} of ${total} · ${maxSessionCombo}x combo`}
             </div>
           </div>
 
@@ -582,14 +639,14 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
             <div className="font-mono text-2xl sm:text-3xl font-bold text-[#1E1B4B] dark:text-white tabular-nums">
               {avgTime}s
             </div>
-            <div className="text-[11px] font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
+            <div className="text-xs font-semibold text-indigo-900/65 dark:text-indigo-200/75 tabular-nums">
               {fastestMs !== null ? `Best ${(fastestMs / 1000).toFixed(2)}s` : `${elapsedSec}s total`}
             </div>
           </div>
 
           <div className="p-5 border-2 border-purple-300 dark:border-purple-500/40 rounded-3xl bg-purple-50 dark:bg-purple-950/30 atelier-surface space-y-1.5">
             <div className="text-xs font-bold text-purple-800 dark:text-purple-300">By Tier</div>
-            <div className="space-y-0.5 text-[11px] font-mono tabular-nums">
+            <div className="space-y-0.5 text-xs font-mono tabular-nums">
               {([1, 2, 3] as DifficultyLevel[]).map((d) => (
                 <div key={d} className="flex justify-between">
                   <span className="text-indigo-900/65 dark:text-indigo-200/75">{DIFFICULTY_LABELS[d]}</span>
@@ -602,16 +659,40 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           </div>
         </div>
 
+        {/* #8 Dramatic Second Wind Comeback Banner */}
+        {canSecondWind && (
+          <div className="p-4 sm:p-5 rounded-3xl border-2 border-rose-400 bg-rose-50 dark:bg-rose-950/35 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="font-display text-base font-bold text-rose-700 dark:text-rose-200">
+                Second Wind Comeback!
+              </div>
+              <p className="text-xs sm:text-sm font-semibold text-rose-900/75 dark:text-rose-200/80">
+                So close! Redo the {missedQuestions.length} missed question{missedQuestions.length === 1 ? '' : 's'} right now to snag bonus XP & stars!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onHaptic('tap');
+                onRetryMissed(missedQuestions, true);
+              }}
+              className="px-5 py-2.5 rounded-2xl bg-rose-500 text-white border-2 border-rose-600 text-sm font-display font-bold cartoon-btn-3d cursor-pointer"
+            >
+              Revive Round!
+            </button>
+          </div>
+        )}
+
         {/* Actions */}
         <div className="flex flex-wrap items-center gap-3">
-          {onPlayNextLevel && (
+          {onPlayNextLevel && !isSuddenDeath && (
             <motion.button
               whileTap={{ scale: 0.97 }}
               onClick={() => {
                 onHaptic('tap');
                 onPlayNextLevel();
               }}
-              className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-4 py-3 text-xs sm:text-sm font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer"
+              className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 text-[#1E1B4B] border-2 border-amber-500 cartoon-btn-3d cursor-pointer"
             >
               Next Level <ArrowRight className="w-4 h-4" />
             </motion.button>
@@ -623,21 +704,21 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               onHaptic('tap');
               onRestartQuiz();
             }}
-            className="flex-1 min-w-[130px] px-4 py-3 text-xs sm:text-sm font-bold rounded-2xl border-2 border-sky-300 dark:border-sky-500/45 bg-sky-50 dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white cartoon-btn-3d cursor-pointer"
+            className="flex-1 min-w-[140px] px-4 py-3 text-sm font-bold rounded-2xl border-2 border-sky-300 dark:border-sky-500/45 bg-sky-50 dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white cartoon-btn-3d cursor-pointer"
           >
-            New Random Set
+            {isSuddenDeath ? 'Play Endless Again' : 'New Random Set'}
           </motion.button>
 
-          {missedQuestions.length > 0 && (
+          {missedQuestions.length > 0 && !canSecondWind && (
             <motion.button
               whileTap={{ scale: 0.97 }}
               onClick={() => {
                 onHaptic('tap');
-                onRetryMissed(missedQuestions);
+                onRetryMissed(missedQuestions, false);
               }}
-              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-4 py-3 text-xs sm:text-sm font-bold rounded-2xl border-2 border-rose-300 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-200 cartoon-btn-3d cursor-pointer"
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-bold rounded-2xl border-2 border-rose-300 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-200 cartoon-btn-3d cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-4 h-4" />
               Retry Missed ({missedQuestions.length})
             </motion.button>
           )}
@@ -648,9 +729,9 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               onHaptic('tap');
               onExit();
             }}
-            className="flex-1 min-w-[110px] px-4 py-3 text-xs sm:text-sm font-bold rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white cartoon-btn-3d cursor-pointer"
+            className="flex-1 min-w-[110px] px-4 py-3 text-sm font-bold rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white cartoon-btn-3d cursor-pointer"
           >
-            Map
+            {isSuddenDeath ? 'Dashboard' : 'Map'}
           </motion.button>
         </div>
 
@@ -697,34 +778,44 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     );
   }
 
-  const effectiveLimit = QUESTION_TIME_LIMIT_MS + questionBonusMs;
-  const progressPct = Math.round(((currentIdx + (isAnswered ? 1 : 0)) / questions.length) * 100);
-  const timerPct = timedMode ? Math.max(0, Math.min(100, (timeLeftMs / effectiveLimit) * 100)) : 100;
-  const timerSecondsStr = timedMode
+  const progressPct = isSuddenDeath
+    ? Math.min(100, ((currentIdx + (isAnswered ? 1 : 0)) % 10) * 10 || 10)
+    : Math.round(((currentIdx + (isAnswered ? 1 : 0)) / questions.length) * 100);
+  const timerPct = effectiveTimed ? Math.max(0, Math.min(100, (timeLeftMs / activeTimeLimitMs) * 100)) : 100;
+  const timerSecondsStr = effectiveTimed
     ? (timeLeftMs / 1000).toFixed(1)
     : (questionElapsedMs / 1000).toFixed(1);
-  const isUrgent = timedMode && !isAnswered && timeLeftMs <= 1600;
+  const isUrgent = effectiveTimed && !isAnswered && timeLeftMs <= 1400;
   const correctIdx = currentQuestion.correctIndices[0] ?? 0;
   const answeredCorrect = !isTimedOut && selectedIdx === correctIdx;
   const liveSessionXP = sessionQuestionXP + (isAnswered && answeredCorrect ? (lastBreakdown?.total ?? 10) : 0);
 
+  const feverActive = isFeverCombo(currentCombo);
+  const comboMultiplier = getComboMultiplier(currentCombo);
+  const cardSkinClass = getCardSkinStyle(equippedCardSkin);
+
+  // Boss HP progress
+  const bossDamage = results.filter((r) => r.correct).length + (isAnswered && answeredCorrect ? 1 : 0);
+  const bossMaxHP = Math.max(1, Math.ceil(questions.length * 0.65));
+  const bossHPLeft = Math.max(0, bossMaxHP - bossDamage);
+
   return (
-    <div className="max-w-3xl mx-auto h-[calc(100dvh-1rem)] sm:h-[calc(100dvh-1.5rem)] overflow-hidden flex flex-col justify-between gap-2 sm:gap-2.5">
+    <div className="max-w-3xl mx-auto h-[calc(100dvh-1rem)] sm:h-[calc(100dvh-1.5rem)] overflow-hidden flex flex-col justify-between gap-2.5 sm:gap-3">
       {/* Zero-Scroll Gamified Top Bar */}
-      <div className="shrink-0 space-y-1.5">
+      <div className="shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <button
             onClick={() => {
               onHaptic('tap');
               onExit();
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-xs font-bold text-[#1E1B4B] dark:text-white hover:border-amber-400 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-xs sm:text-sm font-bold text-[#1E1B4B] dark:text-white hover:border-amber-400 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-4 h-4" />
             <span>Exit</span>
           </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-bold text-indigo-900/70 dark:text-indigo-200/80 tabular-nums truncate">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-indigo-900/75 dark:text-indigo-200/85 tabular-nums truncate">
             <img
               src={CARTOON_ASSETS.owlMascot}
               alt="QuizUp Mascot"
@@ -732,38 +823,47 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               className="w-6 h-6 rounded-lg object-cover border border-amber-300 hidden sm:block shrink-0"
             />
             <span className="font-display font-bold text-[#1E1B4B] dark:text-white truncate">
-              {deck.title}
+              {isSuddenDeath ? `Endless Floor ${currentIdx + 1}` : deck.title}
             </span>
-            <span aria-hidden="true">·</span>
-            <span className="shrink-0">
-              {currentIdx + 1}/{questions.length}
-            </span>
+            {!isSuddenDeath && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">
+                  {currentIdx + 1}/{questions.length}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span className="font-mono font-bold gold-foil-text shrink-0">
               +{liveSessionXP} XP
             </span>
             {currentCombo >= 2 && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-orange-100 dark:bg-orange-950/60 font-mono font-bold text-orange-600 dark:text-orange-300 shrink-0">
-                <Flame className="w-3 h-3" /> {currentCombo}x
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-mono font-bold shrink-0 ${
+                  feverActive
+                    ? 'bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-sm'
+                    : 'bg-orange-100 dark:bg-orange-950/60 text-orange-600 dark:text-orange-300'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                {feverActive ? `FEVER ${comboMultiplier}x` : `${currentCombo}x`}
               </span>
             )}
           </div>
 
-          {/* Live Timer + Tactical Toy Controls */}
-          <div className="flex items-center gap-1 shrink-0">
+          {/* Live Timer + Clean Tactical Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono font-bold rounded-2xl border-2 tabular-nums transition-colors ${
-                !timedMode
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm font-mono font-bold rounded-2xl border-2 tabular-nums transition-colors ${
+                !effectiveTimed
                   ? 'border-sky-300 dark:border-sky-500/45 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-200'
-                  : freezeUsedOnCurrent && !isAnswered
-                  ? 'border-sky-400 bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200'
                   : isUrgent
                   ? 'border-rose-500 bg-rose-500 text-white'
                   : 'border-amber-300 dark:border-amber-500/45 bg-amber-50 dark:bg-[#1E2242] text-[#1E1B4B] dark:text-white'
               }`}
-              title={timedMode ? 'Time remaining per question' : 'Untimed mode active (toggle in Settings)'}
+              title={effectiveTimed ? 'Time remaining per question' : 'Untimed mode active (toggle in Settings)'}
             >
-              {timedMode ? (
+              {effectiveTimed ? (
                 <>
                   <Clock className="w-3.5 h-3.5" />
                   <span>{isAnswered ? (isTimedOut ? '0.0s' : `${timerSecondsStr}s`) : `${timerSecondsStr}s`}</span>
@@ -781,7 +881,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               disabled={isAnswered || doubleBoostsLeft <= 0 || doubleBoostActive}
               onClick={handleActivateDoubleBoost}
               title="2x XP Boost for this question (X)"
-              className={`inline-flex items-center gap-0.5 px-2 py-1 text-xs font-bold rounded-2xl border-2 transition-colors cursor-pointer disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm font-bold rounded-2xl border-2 transition-colors cursor-pointer disabled:opacity-40 ${
                 doubleBoostActive
                   ? 'border-amber-500 bg-amber-400 text-[#1E1B4B]'
                   : 'border-amber-300 dark:border-amber-500/45 bg-white dark:bg-[#1E2242] text-amber-600 dark:text-amber-300 hover:border-amber-400'
@@ -791,29 +891,22 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               <span className="font-mono tabular-nums">2x</span>
             </button>
 
-            {timedMode && (
+            {!isSuddenDeath && (
               <button
                 type="button"
-                disabled={isAnswered || freezesLeft <= 0 || freezeUsedOnCurrent}
-                onClick={handleUseTimeFreeze}
-                title="Time Freeze +3.0s (T)"
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-bold rounded-2xl border-2 border-sky-300 dark:border-sky-500/45 bg-white dark:bg-[#1E2242] text-sky-600 dark:text-sky-300 hover:border-sky-400 disabled:opacity-35 transition-colors cursor-pointer"
+                disabled={isAnswered || wagersLeft <= 0 || wagerActive}
+                onClick={handleActivateWager}
+                title="Double Down: Risk +50 XP wager on this question"
+                className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-2xl border-2 transition-colors cursor-pointer disabled:opacity-40 ${
+                  wagerActive
+                    ? 'border-rose-500 bg-rose-500 text-white'
+                    : 'border-rose-300 dark:border-rose-500/45 bg-white dark:bg-[#1E2242] text-rose-600 dark:text-rose-300 hover:border-rose-400'
+                }`}
               >
-                <Snowflake className="w-3.5 h-3.5" />
-                <span className="font-mono tabular-nums hidden sm:inline">+{freezesLeft}</span>
+                <Swords className="w-3.5 h-3.5" />
+                <span>Wager</span>
               </button>
             )}
-
-            <button
-              type="button"
-              disabled={isAnswered || lifelinesLeft <= 0 || eliminatedIndices.length > 0}
-              onClick={handleUseLifeline}
-              title="50/50 Eliminate two wrong options (E)"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-bold rounded-2xl border-2 border-purple-300 dark:border-purple-500/45 bg-white dark:bg-[#1E2242] text-purple-600 dark:text-purple-300 hover:border-purple-400 disabled:opacity-35 transition-colors cursor-pointer"
-            >
-              <Scissors className="w-3.5 h-3.5" />
-              <span className="font-mono tabular-nums hidden sm:inline">{lifelinesLeft}</span>
-            </button>
 
             <button
               type="button"
@@ -822,13 +915,13 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                 setAutoAdvance((v) => !v);
               }}
               title="Quick-Fire Auto-Advance"
-              className={`p-1.5 rounded-2xl border-2 transition-colors cursor-pointer ${
+              className={`p-2 rounded-2xl border-2 transition-colors cursor-pointer ${
                 autoAdvance
                   ? 'bg-amber-400 text-[#1E1B4B] border-amber-500'
                   : 'border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-indigo-400 hover:text-[#1E1B4B] dark:hover:text-white'
               }`}
             >
-              <Zap className="w-3.5 h-3.5" />
+              <Zap className="w-4 h-4" />
             </button>
 
             <button
@@ -839,13 +932,13 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               }}
               aria-label={isFlagged ? 'Remove favorite' : 'Save question'}
               title="Save favorite (F)"
-              className={`p-1.5 rounded-2xl border-2 transition-colors cursor-pointer ${
+              className={`p-2 rounded-2xl border-2 transition-colors cursor-pointer ${
                 isFlagged
                   ? 'bg-rose-500 text-white border-rose-600'
                   : 'border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-indigo-400 hover:border-rose-400'
               }`}
             >
-              <Bookmark className={`w-3.5 h-3.5 ${isFlagged ? 'fill-current' : ''}`} />
+              <Bookmark className={`w-4 h-4 ${isFlagged ? 'fill-current' : ''}`} />
             </button>
 
             <button
@@ -855,22 +948,49 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                 setShowShortcuts(true);
               }}
               title="Keyboard Shortcuts (?)"
-              className="hidden sm:inline-flex p-1.5 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-indigo-400 hover:text-[#1E1B4B] dark:hover:text-white cursor-pointer"
+              className="hidden sm:inline-flex p-2 rounded-2xl border-2 border-indigo-950/15 dark:border-white/15 bg-white dark:bg-[#1E2242] text-indigo-400 hover:text-[#1E1B4B] dark:hover:text-white cursor-pointer"
             >
-              <Keyboard className="w-3.5 h-3.5" />
+              <Keyboard className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Rainbow Progress Bar */}
-        <div className="h-2 w-full bg-amber-100 dark:bg-[#23274D] rounded-full overflow-hidden border border-amber-200 dark:border-white/10">
-          <motion.div
-            className="h-full bg-gradient-to-r from-amber-400 via-sky-400 to-emerald-400 rounded-full"
-            initial={false}
-            animate={{ width: `${progressPct}%` }}
-            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-          />
-        </div>
+        {/* #3 Boss Battle Health Bar OR Standard Progress + Personal Best Ghost */}
+        {bossInfo?.isBoss ? (
+          <div className="px-3 py-1.5 rounded-2xl border-2 border-rose-300 dark:border-rose-500/45 bg-rose-50/90 dark:bg-rose-950/40 flex items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-xs font-display font-bold text-rose-700 dark:text-rose-200 shrink-0">
+              <Skull className="w-4 h-4" /> {bossInfo.bossName}
+            </span>
+            <div className="flex-1 h-2.5 bg-white dark:bg-[#13152A] rounded-full overflow-hidden border border-rose-200">
+              <motion.div
+                className="h-full bg-gradient-to-r from-rose-500 to-orange-500 rounded-full"
+                initial={false}
+                animate={{ width: `${Math.round((bossHPLeft / bossMaxHP) * 100)}%` }}
+                transition={{ duration: 0.28 }}
+              />
+            </div>
+            <span className="font-mono text-xs font-bold text-rose-700 dark:text-rose-200 tabular-nums shrink-0">
+              HP {bossHPLeft}/{bossMaxHP} · 3x Clear XP
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <div className="h-2.5 w-full bg-amber-100 dark:bg-[#23274D] rounded-full overflow-hidden border border-amber-200 dark:border-white/10">
+              <motion.div
+                className="h-full bg-gradient-to-r from-amber-400 via-sky-400 to-emerald-400 rounded-full"
+                initial={false}
+                animate={{ width: `${progressPct}%` }}
+                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              />
+            </div>
+            {personalBestGhost && (
+              <div className="flex items-center justify-between text-xs font-bold text-indigo-900/60 dark:text-indigo-200/70 px-1 tabular-nums">
+                <span>Ghost Best: {personalBestGhost.bestPct}% · {(personalBestGhost.bestAvgMs / 1000).toFixed(1)}s pace</span>
+                <span>Target: {personalBestGhost.bestXP} XP</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Zero-Scroll Cartoon Quiz Stage */}
@@ -883,23 +1003,31 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           className="flex-1 min-h-0 flex flex-col justify-between gap-2 sm:gap-2.5 overflow-hidden"
         >
-          {/* Main Cartoon Question Stage Card */}
-          <div className="relative flex-1 min-h-0 flex flex-col border-3 border-amber-300 dark:border-amber-400/40 rounded-[2rem] bg-white/95 dark:bg-[#1B1F3B] bg-atelier-dots atelier-surface overflow-hidden">
+          {/* Main Cartoon Question Stage Card (Supports Fever Mode Glow + Equipped Card Skin!) */}
+          <div
+            className={`relative flex-1 min-h-0 flex flex-col border-3 rounded-[2rem] bg-atelier-dots atelier-surface overflow-hidden transition-all ${
+              feverActive
+                ? 'border-orange-500 ring-4 ring-orange-400/40 bg-gradient-to-br from-amber-50 via-white to-orange-50 dark:from-[#2A1822] dark:via-[#1B1F3B] dark:to-[#291C1B]'
+                : cardSkinClass
+            }`}
+          >
             {/* Depleting Countdown Ribbon */}
-            <div className="h-2 w-full bg-amber-100 dark:bg-[#13152A] overflow-hidden shrink-0">
+            <div className="h-2.5 w-full bg-amber-100 dark:bg-[#13152A] overflow-hidden shrink-0">
               <div
                 className={`h-full transition-[width] duration-75 ease-linear ${
                   isUrgent
                     ? 'bg-rose-500'
+                    : feverActive
+                    ? 'bg-gradient-to-r from-orange-500 via-amber-400 to-rose-500'
                     : 'bg-gradient-to-r from-emerald-400 via-amber-400 to-orange-400'
                 }`}
-                style={{ width: `${timedMode && isAnswered && isTimedOut ? 0 : timerPct}%` }}
+                style={{ width: `${effectiveTimed && isAnswered && isTimedOut ? 0 : timerPct}%` }}
               />
             </div>
 
-            <div className="flex-1 min-h-0 flex flex-col justify-between p-4 sm:p-6 md:p-7 gap-2 sm:gap-3.5">
-              {/* Unboxed Topic + Difficulty + Live XP Pop */}
-              <div className="shrink-0 flex items-center justify-between gap-3 text-xs font-bold text-indigo-900/70 dark:text-indigo-200/80 tabular-nums">
+            <div className="flex-1 min-h-0 flex flex-col justify-between p-5 sm:p-7 gap-3 sm:gap-4">
+              {/* Unboxed Topic + Difficulty + Weekend Boost + Live XP Pop */}
+              <div className="shrink-0 flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-indigo-900/75 dark:text-indigo-200/85 tabular-nums">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-amber-500 shrink-0" aria-hidden="true">
                     {'★'.repeat(currentQuestion.difficulty)}
@@ -909,6 +1037,11 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="truncate text-sky-600 dark:text-sky-300">{currentQuestion.domainLabel}</span>
+                  {weekendBoostActive && (
+                    <span className="hidden sm:inline text-xs font-extrabold text-orange-600 dark:text-orange-300">
+                      · 1.5x Weekend
+                    </span>
+                  )}
                 </div>
 
                 {isAnswered ? (
@@ -920,7 +1053,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                     >
                       <span>+{lastBreakdown?.total ?? 10} XP!</span>
                       {lastBreakdown?.tag && (
-                        <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px]">
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-xs">
                           {lastBreakdown.tag}
                         </span>
                       )}
@@ -931,15 +1064,15 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                     </span>
                   )
                 ) : (
-                  <span className="font-mono shrink-0 opacity-70">
+                  <span className="font-mono shrink-0 opacity-75">
                     #{(currentQuestion.index ?? currentIdx + 1).toLocaleString('en-US')}
                   </span>
                 )}
               </div>
 
               {/* Question Prompt */}
-              <div className="shrink-0 flex flex-col justify-center space-y-1.5 py-0.5">
-                <h2 className="font-display text-[17px] sm:text-[21px] md:text-[23px] font-bold tracking-tight text-[#1E1B4B] dark:text-white leading-snug text-balance">
+              <div className="shrink-0 flex flex-col justify-center space-y-2 py-0.5">
+                <h2 className="font-display text-[19px] sm:text-[23px] md:text-[25px] font-bold tracking-tight text-[#1E1B4B] dark:text-white leading-snug text-balance">
                   {currentQuestion.prompt}
                 </h2>
 
@@ -952,12 +1085,12 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                           onHaptic('tap');
                           setShowHint(true);
                         }}
-                        className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold text-sky-600 dark:text-sky-300 hover:underline transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-sky-600 dark:text-sky-300 hover:underline transition-colors cursor-pointer"
                       >
-                        <HelpCircle className="w-3.5 h-3.5" /> Need a Clue? (H)
+                        <HelpCircle className="w-4 h-4" /> Need a Clue? (H)
                       </button>
                     ) : (
-                      <p className="text-[11px] sm:text-xs font-bold text-amber-700 dark:text-amber-300 leading-snug">
+                      <p className="text-xs sm:text-sm font-bold text-amber-700 dark:text-amber-300 leading-snug">
                         Clue: {currentQuestion.hint}
                       </p>
                     )}
@@ -967,19 +1100,15 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
 
               {/* 4-Option Chunky Cartoon MCQ Tiles */}
               <div className="flex-1 min-h-0 flex flex-col justify-center">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-3.5">
                   {currentQuestion.options.map((opt, idx) => {
-                    const isEliminated = eliminatedIndices.includes(idx);
                     const isSelected = selectedIdx === idx;
                     const isCorrectOpt = correctIdx === idx;
 
                     let rowStyle =
                       'border-indigo-200 dark:border-white/15 hover:border-amber-400 bg-white dark:bg-[#23274D] text-[#1E1B4B] dark:text-white cartoon-btn-3d';
 
-                    if (isEliminated) {
-                      rowStyle =
-                        'border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-[#14172E] text-zinc-400 dark:text-zinc-600 line-through opacity-40';
-                    } else if (isAnswered && isCorrectOpt) {
+                    if (isAnswered && isCorrectOpt) {
                       rowStyle =
                         'border-emerald-500 bg-emerald-500 text-white shadow-[0_5px_0_#047857]';
                     } else if (isAnswered && isSelected && !isCorrectOpt) {
@@ -990,15 +1119,15 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                     return (
                       <motion.button
                         key={idx}
-                        whileHover={isAnswered || isEliminated ? undefined : { y: -2 }}
-                        whileTap={isAnswered || isEliminated ? undefined : { scale: 0.98 }}
-                        disabled={isAnswered || isEliminated}
+                        whileHover={isAnswered ? undefined : { y: -2 }}
+                        whileTap={isAnswered ? undefined : { scale: 0.98 }}
+                        disabled={isAnswered}
                         onClick={() => handleSelectOption(idx)}
-                        className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl border-2 transition-all flex items-center justify-between gap-2.5 cursor-pointer disabled:cursor-default min-h-[46px] sm:min-h-[58px] ${rowStyle}`}
+                        className={`w-full text-left px-4 py-3 sm:px-4 sm:py-3.5 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 cursor-pointer disabled:cursor-default min-h-[52px] sm:min-h-[62px] ${rowStyle}`}
                       >
-                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                        <div className="flex items-center gap-3 min-w-0">
                           <span
-                            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border-2 flex items-center justify-center font-mono text-xs font-bold shrink-0 tabular-nums ${
+                            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border-2 flex items-center justify-center font-mono text-xs sm:text-sm font-bold shrink-0 tabular-nums ${
                               isAnswered && (isCorrectOpt || isSelected)
                                 ? 'bg-white/20 border-white/60 text-white'
                                 : OPTION_BADGE_COLORS[idx]
@@ -1006,7 +1135,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                           >
                             {OPTION_KEYS[idx]}
                           </span>
-                          <span className="text-xs sm:text-sm font-bold leading-snug line-clamp-2">
+                          <span className="text-sm sm:text-[15px] font-bold leading-snug line-clamp-2">
                             {opt}
                           </span>
                         </div>
@@ -1061,7 +1190,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
               <div className="hidden sm:flex items-center justify-between px-2 py-0.5 text-[11px] font-bold text-indigo-950/50 dark:text-indigo-200/60">
                 <span>Press A–D or 1–4 to answer!</span>
                 <span>
-                  E: 50/50 · X: 2x XP · {timedMode ? 'T: Freeze +3s · ' : ''}F: Save · ?: Keys
+                  X: 2x XP · F: Save · ?: Keys
                 </span>
               </div>
             ) : (
@@ -1184,9 +1313,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
             <div className="space-y-2.5 text-xs font-semibold">
               {[
                 { key: 'A–D / 1–4', desc: 'Pick an answer choice' },
-                { key: 'E', desc: 'Use 50/50 Scissors' },
                 { key: 'X', desc: 'Activate 2x XP Boost' },
-                ...(timedMode ? [{ key: 'T', desc: 'Freeze timer (+3.0s)' }] : []),
                 { key: 'H', desc: 'Reveal clue (if available)' },
                 { key: 'Enter / Space', desc: 'Go to next question' },
                 { key: '1–4 (after)', desc: 'Pick memory review timing' },
